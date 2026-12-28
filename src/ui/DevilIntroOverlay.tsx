@@ -49,8 +49,13 @@ export const DevilIntroOverlay: React.FC<DevilIntroOverlayProps> = ({
     '「来吧……希望你还能活着走出来。」',
   ];
 
-  const brandText = seatNumber !== null ? `#${seatNumber}` : '观战';
-  const brandSub = seatNumber !== null ? `席位烙印 · NO.${seatNumber}` : '席位烙印 · 观战席';
+  const brandText = seatNumber !== null ? `#${seatNumber}` : phase === 'branding' ? '...' : '观战';
+  const brandSub =
+    seatNumber !== null
+      ? `席位烙印 · NO.${seatNumber}`
+      : phase === 'branding'
+      ? '正在烙印席位'
+      : '席位烙印 · 观战席';
   const enterLabel = seatNumber !== null ? `#${seatNumber} 号座位` : '牌桌';
 
   return (

@@ -235,8 +235,11 @@ export function App() {
     if (!autoSeatPending || !view) return;
     const alreadySeated = view.seats.some((s) => s?.isSelf);
     if (!alreadySeated) {
-      const targetIdx = !view.seats[4] ? 4 : view.seats.findIndex((s) => !s);
-      if (targetIdx >= 0) {
+      const emptySeats = view.seats
+        .map((s, idx) => (s ? -1 : idx))
+        .filter((idx) => idx >= 0);
+      if (emptySeats.length > 0) {
+        const targetIdx = emptySeats[Math.floor(Math.random() * emptySeats.length)];
         activeClientRef.current?.send({ type: 'SIT_DOWN', seatIndex: targetIdx });
       }
     }
@@ -834,7 +837,7 @@ export function App() {
         <DevilIntroOverlay
           phase={introPhase}
           playerName={pendingEntry?.name || selfSeat?.name || '旅人'}
-          seatNumber={selfSeat ? selfSeat.seatIndex + 1 : pendingEntry?.mode === 'local' ? 5 : null}
+          seatNumber={selfSeat ? selfSeat.seatIndex + 1 : null}
           onConfirm={handleIntroConfirm}
           onDecline={handleIntroDecline}
           onSkip={handleIntroSkip}

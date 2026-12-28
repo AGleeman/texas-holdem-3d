@@ -153,8 +153,9 @@ export class LocalGameClient implements GameTransport {
       this.playerId = String(payload.playerToken || 'local-player');
       const name = String(payload.name || '玩家');
       this.state = createRoomState('LOCAL', this.playerId, name, payload.config as Partial<RoomConfig> | undefined);
-      // Auto-seat player at #5 (south center facing Dealer) for immediate local testing
-      sitDown(this.state, this.playerId, 4);
+      // Seat player at a random seat (#1-#10) for local play
+      const randomSeat = Math.floor(Math.random() * 10);
+      sitDown(this.state, this.playerId, randomSeat);
       this.emit({ type: 'IDENTITY', playerId: this.playerId, roomCode: 'LOCAL' });
       this.emitState();
       return;
