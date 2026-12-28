@@ -1,0 +1,367 @@
+import { describe, expect, it } from 'vitest';
+import {
+  BODY_PART_CHIP_VALUES,
+  BODY_PART_REDEEM_COSTS,
+  BODY_PART_SEQUENCE,
+  computeBribeZoneWidth,
+  countMissingParts,
+  createFullBodyParts,
+  getCheatTwitchProfile,
+  getHoldPose,
+  getIdleTwitchProfile,
+  getIdleTwitchTierPreview,
+  getQteDifficulty,
+  getVisionState,
+  loseNextBodyPart,
+} from '../bodyParts.js';
+import { createDeck, evaluateBestHand, compareHands } from '../pokerEval.js';
+import {
+  addBot,
+  buildClientView,
+  buildSidePots,
+  callObjection,
+  createRoomState,
+  exchangeBodyPartForChips,
+  handleBetAction,
+  joinRoom,
+  leaveRoom,
+  redeemBodyPart,
+  resetGame,
+  resolveCheatBribe,
+  resolveCheatSwap,
+  sitDown,
+  specifyBribeDeal,
+  standUp,
+  startCheatBribe,
+  startCheatSwap,
+  startGame,
+  toggleReady,
+} from '../pokerEngine.js';
+import type { Card } from '../types.js';
+
+function c(id: string): Card {
+  const suit = id[0] as Card['suit'];
+  const rank = Number(id.slice(1)) as Card['rank'];
+  return { suit, rank, id };
+}
+
+function assertDeckInvariant(
+  deck: Card[],
+  holeCardsList: Card[][],
+  community: Card[],
+  riggedQueue: Card[] = []
+) {
+  const all = [...deck, ...riggedQueue, ...community, ...holeCardsList.flat()];
+  expect(all.length).toBe(52);
+  const uniq = new Set(all.map((x) => x.id));
+  expect(uniq.size).toBe(52);
+}
+
+describe('pokerEval', () => {
+  it('recognizes all 10 hand categories and wheel straight', () => {
+    const royal = evaluateBestHand([c('S14'), c('S13'), c('S12'), c('S11'), c('S10'), c('H2'), c('C3')]);
+    const sf = evaluateBestHand([c('H9'), c('H8'), c('H7'), c('H6'), c('H5'), c('D2'), c('C14')]);
+    const wheel = evaluateBestHand([c('S14'), c('H2'), c('D3'), c('C4'), c('S5'), c('H9'), c('D13')]);
+    const highStraight = evaluateBestHand([c('S6'), c('H2'), c('D3'), c('C4'), c('S5'), c('H9'), c('D13')]);
+    const quads = evaluateBestHand([c('S8'), c('H8'), c('D8'), c('C8'), c('S14')]);
+    const fullHouse = evaluateBestHand([c('S7'), c('H7'), c('D7'), c('C2'), c('S2')]);
+    const flush = evaluateBestHand([c('D14'), c('D10'), c('D7'), c('D4'), c('D2')]);
+    const trips = evaluateBestHand([c('S9'), c('H9'), c('D9'), c('C13'), c('S2')]);
+    const twoPair = evaluateBestHand([c('S11'), c('H11'), c('D4'), c('C4'), c('S14')]);
+    const onePair = evaluateBestHand([c('S10'), c('H10'), c('D14'), c('C7'), c('S2')]);
+    const highCard = evaluateBestHand([c('S14'), c('H11'), c('D8'), c('C4'), c('S2')]);
+
+    expect(royal.category).toBe(9);
+    expect(sf.category).toBe(8);
+    expect(quads.category).toBe(7);
+    expect(fullHouse.category).toBe(6);
+    expect(flush.category).toBe(5);
+    expect(wheel.category).toBe(4);
+    expect(highStraight.category).toBe(4);
+    expect(compareHands(highStraight, wheel)).toBeGreaterThan(0);
+    expect(trips.category).toBe(3);
+    expect(twoPair.category).toBe(2);
+    expect(onePair.category).toBe(1);
+    expect(highCard.category).toBe(0);
+    expect(createDeck().length).toBe(52);
+  });
+});
+
+describe('bodyParts progression, part-driven QTE, wash-cut, and selective redemption', () => {
+  it('loses parts strictly rightHand -> leftHand -> rightFoot -> leftFoot -> nose -> rightEye -> leftEye', () => {
+    let parts = createFullBodyParts();
+    const lostOrder: string[] = [];
+    for (let i = 0; i < BODY_PART_SEQUENCE.length; i++) {
+      const res = loseNextBodyPart(parts);
+      parts = res.nextParts;
+      lostOrder.push(res.lostPart!);
+    }
+    expect(lostOrder).toEqual(['rightHand', 'leftHand', 'rightFoot', 'leftFoot', 'nose', 'rightEye', 'leftEye']);
+    expect(countMissingParts(parts)).toBe(7);
+    expect(getHoldPose(parts)).toBe('mouth');
+    expect(getVisionState(parts)).toBe('blind');
+  });
+
+  it('ties QTE jitter/sway/rotate to exact missing parts with zero card blur', () => {
+    const parts = createFullBodyParts();
+    const d0 = getQteDifficulty(parts);
+    expect(d0.jitterPx).toBe(0);
+    expect(d0.swayPx).toBe(0);
+    expect(d0.rotateDeg).toBe(0);
+    expect(d0.blurLevel).toBe(0);
+    expect(d0.blindFlicker).toBe(false);
+
+    parts.rightHand = false;
+    const d1 = getQteDifficulty(parts);
+    expect(d1.jitterPx).toBe(1.5);
+    expect(d1.swayPx).toBe(0);
+    expect(d1.rotateDeg).toBe(0);
+    expect(d1.blurLevel).toBe(0);
+
+    parts.leftHand = false;
+    const d2 = getQteDifficulty(parts);
+    expect(d2.jitterPx).toBe(4);
+    expect(d2.swayPx).toBe(7);
+    expect(d2.rotateDeg).toBe(0);
+    expect(d2.blurLevel).toBe(0);
+
+    parts.rightFoot = false;
+    const d3 = getQteDifficulty(parts);
+    expect(d3.jitterPx).toBe(8);
+    expect(d3.swayPx).toBe(15);
+    expect(d3.rotateDeg).toBe(0);
+    expect(d3.blurLevel).toBe(0);
+
+    parts.leftFoot = false;
+    const d4 = getQteDifficulty(parts);
+    expect(d4.jitterPx).toBe(9);
+    expect(d4.rotateDeg).toBe(9);
+    expect(d4.blurLevel).toBe(0);
+
+    // Restoring only leftFoot immediately clears rotation back to 0!
+    parts.leftFoot = true;
+    const dAfterRedeem = getQteDifficulty(parts);
+    expect(dAfterRedeem.rotateDeg).toBe(0);
+    expect(dAfterRedeem.jitterPx).toBe(8);
+  });
+
+  it('supports selective redemption at higher cost than wash-cut and keeps netProfit exact', () => {
+    for (const k of BODY_PART_SEQUENCE) {
+      expect(BODY_PART_REDEEM_COSTS[k]).toBeGreaterThan(BODY_PART_CHIP_VALUES[k]);
+    }
+
+    const st = createRoomState('REDM', 'p1', 'Tester', { startingChips: 2000 });
+    sitDown(st, 'p1', 0);
+    expect(st.config.smallBlind).toBe(20);
+    expect(st.config.bigBlind).toBe(40);
+    expect(st.seats[0]!.chips).toBe(2000);
+
+    // Wash-cut rightHand, leftHand, rightFoot, leftFoot
+    for (let i = 0; i < 4; i++) {
+      expect(exchangeBodyPartForChips(st, 'p1').ok).toBe(true);
+    }
+    const chipsBeforeRedeem = st.seats[0]!.chips;
+    expect(buildClientView(st, 'p1').selfPrivate?.redeemableParts.length).toBe(4);
+
+    // Selectively redeem leftFoot (NOT rightFoot/leftHand)
+    const red = redeemBodyPart(st, 'p1', 'leftFoot');
+    expect(red.ok).toBe(true);
+    expect(st.seats[0]!.bodyParts.leftFoot).toBe(true);
+    expect(st.seats[0]!.bodyParts.rightFoot).toBe(false);
+    expect(st.seats[0]!.chips).toBe(chipsBeforeRedeem - BODY_PART_REDEEM_COSTS.leftFoot);
+    expect(buildClientView(st, 'p1').selfPrivate?.qteDifficulty.rotateDeg).toBe(0);
+
+    // Block redeeming if chips <= cost
+    st.seats[0]!.chips = BODY_PART_REDEEM_COSTS.rightFoot;
+    expect(redeemBodyPart(st, 'p1', 'rightFoot').ok).toBe(false);
+  });
+
+  it('applies custom startingChips to players and bots and decreases subtle twitch as limbs are lost', () => {
+    const st = createRoomState('CHIP', 'p1', 'Host', { startingChips: 5000 });
+    sitDown(st, 'p1', 0);
+    addBot(st, 'p1');
+    expect(st.seats[0]!.chips).toBe(5000);
+    expect(st.seats[1]!.chips).toBe(5000);
+
+    const parts = createFullBodyParts();
+    let prevAmp = Infinity;
+    let prevDur = Infinity;
+    for (let i = 0; i <= BODY_PART_SEQUENCE.length; i++) {
+      const prof = getCheatTwitchProfile(parts);
+      const slow = getIdleTwitchTierPreview(i, 'slow');
+      const fast = getIdleTwitchTierPreview(i, 'fast');
+      const cheatRate = prof.frequency / (prof.durationMs / 1000);
+      const slowRate = slow.frequency / (slow.durationMs / 1000);
+      const fastRate = fast.frequency / (fast.durationMs / 1000);
+      const idleRand = getIdleTwitchProfile(parts);
+      const idleRandRate = idleRand.frequency / (idleRand.durationMs / 1000);
+
+      expect(prof.missingCount).toBe(i);
+      expect(prof.amplitude).toBeLessThanOrEqual(0.03);
+      expect(slow.amplitude).toBeLessThanOrEqual(0.035);
+      expect(fast.amplitude).toBeLessThanOrEqual(0.035);
+      expect(slow.amplitude).toBeGreaterThan(prof.amplitude);
+      expect(fast.amplitude).toBeGreaterThan(prof.amplitude);
+      expect(slowRate).toBeLessThan(cheatRate * 0.5);
+      expect(fastRate).toBeGreaterThan(cheatRate * 2.0);
+      expect(idleRandRate).not.toBeCloseTo(cheatRate, 2);
+      expect(prof.amplitude).toBeLessThan(prevAmp);
+      expect(prof.durationMs).toBeLessThan(prevDur);
+      prevAmp = prof.amplitude;
+      prevDur = prof.durationMs;
+      if (i < BODY_PART_SEQUENCE.length) parts[BODY_PART_SEQUENCE[i]] = false;
+    }
+
+    const small = computeBribeZoneWidth(20, 20, 'right_hand');
+    const large = computeBribeZoneWidth(400, 20, 'right_hand');
+    expect(small).toBeLessThan(large);
+  });
+});
+
+describe('pokerEngine lifecycle, dealing-only bribe, objection, and beheading', () => {
+  it('supports 2-player heads-up, 10-player full table, and accurate side pots', () => {
+    const st2 = createRoomState('HU01', 'p1', 'Alice');
+    joinRoom(st2, 'p2', 'Bob');
+    sitDown(st2, 'p1', 0);
+    sitDown(st2, 'p2', 5);
+    toggleReady(st2, 'p1', true);
+    toggleReady(st2, 'p2', true);
+    expect(startGame(st2, 'p1').ok).toBe(true);
+    expect(st2.smallBlindSeatIndex).toBe(st2.dealerSeatIndex);
+
+    const st10 = createRoomState('FULL', 'p0', 'P0');
+    for (let i = 0; i < 10; i++) {
+      if (i > 0) joinRoom(st10, `p${i}`, `P${i}`);
+      sitDown(st10, `p${i}`, i);
+      toggleReady(st10, `p${i}`, true);
+    }
+    expect(startGame(st10, 'p0').ok).toBe(true);
+    assertDeckInvariant(
+      st10.deck,
+      st10.seats.filter(Boolean).map((s) => s!.holeCards),
+      st10.communityCards
+    );
+
+    st2.seats[0]!.totalContribution = 100;
+    st2.seats[5]!.totalContribution = 300;
+    const pots = buildSidePots(st2.seats);
+    expect(pots[0].amount).toBe(200);
+  });
+
+  it('queues rigged next community card via SPECIFY_DEAL and DEAL_FAVOR while keeping 52 unique cards', () => {
+    const st = createRoomState('BRIB', 'p1', 'Alice');
+    joinRoom(st, 'p2', 'Bob');
+    sitDown(st, 'p1', 0);
+    sitDown(st, 'p2', 1);
+    toggleReady(st, 'p1', true);
+    toggleReady(st, 'p2', true);
+    startGame(st, 'p1', () => 0.3);
+
+    // Bribe with SPECIFY_DEAL
+    const bribe = startCheatBribe(st, 'p1', 100, 'SPECIFY_DEAL');
+    expect(bribe.ok).toBe(true);
+    const res = resolveCheatBribe(st, 'p1', bribe.data!.session.sessionId, true);
+    expect(res.ok).toBe(true);
+    expect(st.seats[0]!.bribeSpecifyPending).toBe(true);
+
+    // Trying a card already held by opponent fails WITHOUT clearing pending
+    const oppCard = st.seats[1]!.holeCards[0];
+    const badPick = specifyBribeDeal(st, 'p1', oppCard.id);
+    expect(badPick.ok).toBe(false);
+    expect(st.seats[0]!.bribeSpecifyPending).toBe(true);
+
+    // Valid deck card is queued and survives opponent swap shuffle
+    const wanted = st.deck[st.deck.length - 1];
+    expect(specifyBribeDeal(st, 'p1', wanted.id).ok).toBe(true);
+    expect(st.seats[0]!.bribeSpecifyPending).toBe(false);
+    assertDeckInvariant(
+      st.deck,
+      [st.seats[0]!.holeCards, st.seats[1]!.holeCards],
+      st.communityCards,
+      st.riggedCommunityQueue
+    );
+
+    const swap = startCheatSwap(st, 'p2', 0);
+    resolveCheatSwap(st, 'p2', swap.data!.session.sessionId, true, 0);
+
+    // Advance to flop -> wanted card MUST appear first!
+    const turnPid = st.seats[st.currentTurnSeatIndex!]!.playerId;
+    const otherPid = turnPid === 'p1' ? 'p2' : 'p1';
+    handleBetAction(st, turnPid, 'CALL');
+    handleBetAction(st, otherPid, 'CHECK');
+    expect(st.street).toBe('FLOP');
+    expect(st.communityCards[0].id).toBe(wanted.id);
+    assertDeckInvariant(
+      st.deck,
+      [st.seats[0]!.holeCards, st.seats[1]!.holeCards],
+      st.communityCards,
+      st.riggedCommunityQueue
+    );
+
+    // On Flop, DEAL_FAVOR queues a rigged Turn card cleanly
+    const b2 = startCheatBribe(st, 'p1', 100, 'DEAL_FAVOR');
+    expect(b2.ok).toBe(true);
+    expect(resolveCheatBribe(st, 'p1', b2.data!.session.sessionId, true).ok).toBe(true);
+    expect(st.riggedCommunityQueue.length).toBe(1);
+    const favoredCard = st.riggedCommunityQueue[0];
+    const t1 = st.seats[st.currentTurnSeatIndex!]!.playerId;
+    const t2 = t1 === 'p1' ? 'p2' : 'p1';
+    handleBetAction(st, t1, 'CHECK');
+    handleBetAction(st, t2, 'CHECK');
+    expect(st.street).toBe('TURN');
+    expect(st.communityCards[3].id).toBe(favoredCard.id);
+  });
+
+  it('beheads already-blind player on false accusation and ends game', () => {
+    const st = createRoomState('HEAD', 'p1', 'Alice');
+    joinRoom(st, 'p2', 'Bob');
+    sitDown(st, 'p1', 0);
+    sitDown(st, 'p2', 1);
+    toggleReady(st, 'p1', true);
+    toggleReady(st, 'p2', true);
+    startGame(st, 'p1');
+
+    // Make p1 blind (all 7 parts gone)
+    st.seats[0]!.bodyParts = {
+      rightHand: false,
+      leftHand: false,
+      rightFoot: false,
+      leftFoot: false,
+      nose: false,
+      rightEye: false,
+      leftEye: false,
+    };
+    const objRes = callObjection(st, 'p1', 1);
+    expect(objRes.ok).toBe(true);
+    expect(objRes.data?.beheaded).toBe(true);
+    expect(st.seats[0]!.beheaded).toBe(true);
+    expect(st.seats[0]!.dead).toBe(true);
+    expect(st.street).toBe('GAME_OVER');
+    expect(st.gameOverReason).toContain('砍头');
+    expect(objRes.effects?.partLoss?.part).toBe('head');
+
+    // Reset restores head and life
+    expect(resetGame(st, 'p1').ok).toBe(true);
+    expect(st.seats[0]!.beheaded).toBe(false);
+    expect(st.seats[0]!.dead).toBe(false);
+  });
+
+  it('locks branded seat against switching or standing up while allowing room exit', () => {
+    const st = createRoomState('LOCK', 'p1', 'Alice');
+    expect(sitDown(st, 'p1', 4).ok).toBe(true);
+    expect(st.seats[4]?.playerId).toBe('p1');
+
+    // Cannot switch to another seat
+    expect(sitDown(st, 'p1', 0).ok).toBe(false);
+    expect(st.seats[4]?.playerId).toBe('p1');
+    expect(st.seats[0]).toBeNull();
+
+    // Cannot stand up
+    expect(standUp(st, 'p1').ok).toBe(false);
+    expect(st.seats[4]?.playerId).toBe('p1');
+
+    // Leaving the room still vacates the seat cleanly
+    expect(leaveRoom(st, 'p1').ok).toBe(true);
+    expect(st.seats[4]).toBeNull();
+  });
+});

@@ -1,0 +1,31 @@
+{
+  "name": "cheat-texas-holdem",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build:engine": "tsc -p tsconfig.server.json",
+    "build": "tsc --noEmit && npm run build:engine && vite build",
+    "preview": "vite preview",
+    "start": "node server/index.mjs",
+    "server": "npm run build:engine && node server/index.mjs",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "three": "^0.172.0",
+    "ws": "^8.23.4"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@types/three": "^0.172.0",
+    "@types/ws": "^8.18.2",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.3",
+    "vitest": "^2.1.8"
+  }
+}

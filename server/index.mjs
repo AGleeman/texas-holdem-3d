@@ -1,0 +1,595 @@
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import crypto from 'node:crypto';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { WebSocketServer, WebSocket } from 'ws';
+
+import {
+  acceptBribeCard,
+  addBot,
+  buildClientView,
+  callObjection,
+  createRoomState,
+  exchangeBodyPartForChips,
+  findPlayerSeat,
+  getOccupiedSeats,
+  handleBetAction,
+  joinRoom,
+  leaveRoom,
+  markPlayerDisconnected,
+  rebuyChips,
+  redeemBodyPart,
+  removeBot,
+  resetGame,
+  resolveCheatBribe,
+  resolveCheatSwap,
+  sitDown,
+  specifyBribeDeal,
+  standUp,
+  startCheatBribe,
+  startCheatSwap,
+  startGame,
+  startNextHand,
+  toggleReady,
+  updateConfig,
+} from './dist-engine/pokerEngine.js';
+import { decideBotAction, maybeBotCheatOrObject } from './dist-engine/botAi.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const DEFAULT_DIST_DIR = path.resolve(__dirname, '../dist');
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.txt': 'text/plain; charset=utf-8',
+};
+
+function generateRoomCode(existing) {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  for (let attempt = 0; attempt < 40; attempt++) {
+    let code = '';
+    for (let i = 0; i < 4; i++) code += chars[Math.floor(Math.random() * chars.length)];
+    if (!existing.has(code)) return code;
+  }
+  return crypto.randomBytes(3).toString('hex').toUpperCase();
+}
+
+function generatePlayerId() {
+  return `p-${crypto.randomBytes(6).toString('hex')}`;
+}
+
+function safeSend(ws, payload) {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify(payload));
+  }
+}
+
+function getLocalLanIps() {
+  const ips = [];
+  const nets = os.networkInterfaces();
+  for (const list of Object.values(nets)) {
+    if (!list) continue;
+    for (const info of list) {
+      if (info.family === 'IPv4' && !info.internal) {
+        ips.push(info.address);
+      }
+    }
+  }
+  return ips;
+}
+
+export function createPokerServer(options = {}) {
+  const distDir = path.resolve(options.distDir || DEFAULT_DIST_DIR);
+  const host = options.host || process.env.HOST || '0.0.0.0';
+  const port = options.port !== undefined ? Number(options.port) : Number(process.env.PORT || 3001);
+  const keepaliveMs = options.keepaliveMs ?? 25000;
+  const botDelayMinMs = options.botDelayMinMs ?? 850;
+  const botDelayMaxMs = options.botDelayMaxMs ?? 1500;
+  const roomCleanupDelayMs = options.roomCleanupDelayMs ?? 10 * 60 * 1000;
+
+  /**
+   * @type {Map<string, {
+   *   state: any,
+   *   clients: Map<string, WebSocket>,
+   *   botTimer: ReturnType<typeof setTimeout> | null,
+   *   cleanupTimer: ReturnType<typeof setTimeout> | null,
+   * }>}
+   */
+  const rooms = new Map();
+
+  /** @type {WeakMap<WebSocket, { playerId: string, roomCode: string | null, isAlive: boolean }>} */
+  const socketMeta = new WeakMap();
+
+  function listPublicRooms() {
+    const out = [];
+    for (const [code, entry] of rooms.entries()) {
+      const seated = getOccupiedSeats(entry.state);
+      out.push({
+        roomCode: code,
+        hostName: entry.state.members[entry.state.hostPlayerId]?.name || '房主',
+        playerCount: seated.length,
+        humanCount: seated.filter((s) => !s.isBot).length,
+        maxSeats: 10,
+        street: entry.state.street,
+        handNumber: entry.state.handNumber,
+        allowCheating: entry.state.config.allowCheating,
+        blinds: `${entry.state.config.smallBlind}/${entry.state.config.bigBlind}`,
+      });
+    }
+    return out;
+  }
+
+  function broadcastRoomState(roomCode) {
+    const room = rooms.get(roomCode);
+    if (!room) return;
+    for (const [playerId, ws] of room.clients.entries()) {
+      if (ws.readyState === WebSocket.OPEN) {
+        safeSend(ws, {
+          type: 'ROOM_STATE',
+          view: buildClientView(room.state, playerId),
+        });
+      }
+    }
+  }
+
+  function broadcastEvent(roomCode, payload) {
+    const room = rooms.get(roomCode);
+    if (!room) return;
+    for (const ws of room.clients.values()) {
+      safeSend(ws, payload);
+    }
+  }
+
+  function emitSideEffects(roomCode, effects) {
+    if (!effects) return;
+    if (effects.twitch) {
+      broadcastEvent(roomCode, { type: 'TWITCH', twitch: effects.twitch });
+    }
+    if (effects.objection) {
+      broadcastEvent(roomCode, { type: 'OBJECTION_EVENT', event: effects.objection });
+    }
+    if (effects.dealerNod) {
+      broadcastEvent(roomCode, { type: 'DEALER_NOD', nod: effects.dealerNod });
+    }
+    if (effects.partLoss) {
+      broadcastEvent(roomCode, { type: 'PART_LOSS', partLoss: effects.partLoss });
+    }
+  }
+
+  function clearBotTimer(room) {
+    if (room.botTimer) {
+      clearTimeout(room.botTimer);
+      room.botTimer = null;
+    }
+  }
+
+  function scheduleCleanupIfEmpty(roomCode) {
+    const room = rooms.get(roomCode);
+    if (!room) return;
+    if (room.cleanupTimer) {
+      clearTimeout(room.cleanupTimer);
+      room.cleanupTimer = null;
+    }
+    if (room.clients.size === 0) {
+      room.cleanupTimer = setTimeout(() => {
+        const cur = rooms.get(roomCode);
+        if (cur && cur.clients.size === 0) {
+          clearBotTimer(cur);
+          rooms.delete(roomCode);
+        }
+      }, roomCleanupDelayMs);
+      if (typeof room.cleanupTimer.unref === 'function') room.cleanupTimer.unref();
+    }
+  }
+
+  function scheduleBotTurnIfNeeded(roomCode) {
+    const room = rooms.get(roomCode);
+    if (!room) return;
+    clearBotTimer(room);
+
+    const state = room.state;
+    if (state.street === 'WAITING' || state.street === 'SHOWDOWN' || state.street === 'GAME_OVER') return;
+    const turnSeat = state.currentTurnSeatIndex;
+    if (turnSeat === null || turnSeat === undefined) return;
+    const seatPlayer = state.seats[turnSeat];
+    if (!seatPlayer || !seatPlayer.isBot) return;
+
+    const span = Math.max(0, botDelayMaxMs - botDelayMinMs);
+    const delay = botDelayMinMs + Math.floor(Math.random() * (span + 1));
+
+    room.botTimer = setTimeout(() => {
+      const activeRoom = rooms.get(roomCode);
+      if (!activeRoom) return;
+      activeRoom.botTimer = null;
+      const st = activeRoom.state;
+      if (st.street === 'WAITING' || st.street === 'SHOWDOWN' || st.street === 'GAME_OVER') return;
+      if (st.currentTurnSeatIndex !== turnSeat) {
+        scheduleBotTurnIfNeeded(roomCode);
+        return;
+      }
+      const bot = st.seats[turnSeat];
+      if (!bot || !bot.isBot) return;
+
+      // AI bots do not cheat; they only occasionally catch a cheating human
+      const cheatDecision = maybeBotCheatOrObject(st, turnSeat);
+      if (cheatDecision && cheatDecision.kind === 'OBJECT') {
+        const objRes = callObjection(st, bot.playerId, cheatDecision.targetSeatIndex);
+        if (objRes.ok) {
+          emitSideEffects(roomCode, objRes.effects);
+          broadcastRoomState(roomCode);
+          scheduleBotTurnIfNeeded(roomCode);
+          return;
+        }
+      }
+
+      if (
+        st.street === 'WAITING' ||
+        st.street === 'SHOWDOWN' ||
+        st.street === 'GAME_OVER' ||
+        st.currentTurnSeatIndex !== turnSeat
+      ) {
+        scheduleBotTurnIfNeeded(roomCode);
+        return;
+      }
+
+      const move = decideBotAction(st, turnSeat);
+      const res = handleBetAction(st, bot.playerId, move.action, move.raiseTo);
+      if (!res.ok) {
+        // Fallback safety
+        handleBetAction(st, bot.playerId, 'CHECK');
+        if (st.currentTurnSeatIndex === turnSeat) {
+          handleBetAction(st, bot.playerId, 'FOLD');
+        }
+      }
+      broadcastRoomState(roomCode);
+      scheduleBotTurnIfNeeded(roomCode);
+    }, delay);
+  }
+
+  function detachSocketFromRoom(ws, permanentLeave) {
+    const meta = socketMeta.get(ws);
+    if (!meta || !meta.roomCode) return;
+    const roomCode = meta.roomCode;
+    const room = rooms.get(roomCode);
+    meta.roomCode = null;
+    if (!room) return;
+    if (room.clients.get(meta.playerId) === ws) {
+      room.clients.delete(meta.playerId);
+    }
+    if (permanentLeave) {
+      leaveRoom(room.state, meta.playerId);
+      broadcastRoomState(roomCode);
+      scheduleBotTurnIfNeeded(roomCode);
+    } else {
+      markPlayerDisconnected(room.state, meta.playerId);
+      broadcastRoomState(roomCode);
+    }
+    scheduleCleanupIfEmpty(roomCode);
+  }
+
+  function sendError(ws, error) {
+    safeSend(ws, { type: 'ERROR', error });
+  }
+
+  function handleMessage(ws, raw) {
+    let msg;
+    try {
+      msg = JSON.parse(raw.toString('utf-8'));
+    } catch {
+      sendError(ws, '无效的 JSON 消息');
+      return;
+    }
+    if (!msg || typeof msg !== 'object') return;
+    const meta = socketMeta.get(ws);
+    if (!meta) return;
+
+    const type = String(msg.type || '');
+
+    if (type === 'PING') {
+      safeSend(ws, { type: 'PONG', ts: Date.now() });
+      return;
+    }
+
+    if (type === 'LIST_ROOMS') {
+      safeSend(ws, { type: 'ROOM_LIST', rooms: listPublicRooms() });
+      return;
+    }
+
+    if (type === 'CREATE_ROOM') {
+      detachSocketFromRoom(ws, true);
+      const token = typeof msg.playerToken === 'string' && msg.playerToken.trim() ? msg.playerToken.trim().slice(0, 64) : generatePlayerId();
+      meta.playerId = token;
+      const roomCode = generateRoomCode(rooms);
+      const state = createRoomState(roomCode, token, String(msg.name || '玩家'), msg.config || undefined);
+      rooms.set(roomCode, { state, clients: new Map([[token, ws]]), botTimer: null, cleanupTimer: null });
+      meta.roomCode = roomCode;
+      safeSend(ws, { type: 'IDENTITY', playerId: token, roomCode });
+      broadcastRoomState(roomCode);
+      return;
+    }
+
+    if (type === 'JOIN_ROOM') {
+      const code = String(msg.roomCode || '').trim().toUpperCase();
+      const room = rooms.get(code);
+      if (!room) {
+        sendError(ws, `房间 ${code || '(空)'} 不存在`);
+        return;
+      }
+      if (room.cleanupTimer) {
+        clearTimeout(room.cleanupTimer);
+        room.cleanupTimer = null;
+      }
+      if (meta.roomCode && meta.roomCode !== code) {
+        detachSocketFromRoom(ws, true);
+      }
+      const token = typeof msg.playerToken === 'string' && msg.playerToken.trim() ? msg.playerToken.trim().slice(0, 64) : meta.playerId;
+      meta.playerId = token;
+      const oldWs = room.clients.get(token);
+      if (oldWs && oldWs !== ws) {
+        try {
+          oldWs.close(4001, 'Replaced by new connection');
+        } catch {}
+      }
+      room.clients.set(token, ws);
+      meta.roomCode = code;
+      joinRoom(room.state, token, String(msg.name || '玩家'));
+      safeSend(ws, { type: 'IDENTITY', playerId: token, roomCode: code });
+      broadcastRoomState(code);
+      scheduleBotTurnIfNeeded(code);
+      return;
+    }
+
+    if (type === 'LEAVE_ROOM') {
+      detachSocketFromRoom(ws, true);
+      safeSend(ws, { type: 'LEFT_ROOM' });
+      return;
+    }
+
+    // All remaining actions require an active room
+    const roomCode = meta.roomCode;
+    if (!roomCode) {
+      sendError(ws, '尚未加入房间');
+      return;
+    }
+    const room = rooms.get(roomCode);
+    if (!room) {
+      sendError(ws, '房间已关闭');
+      meta.roomCode = null;
+      return;
+    }
+    const state = room.state;
+    const pid = meta.playerId;
+    let res;
+
+    switch (type) {
+      case 'SIT_DOWN':
+        res = sitDown(state, pid, Number(msg.seatIndex));
+        break;
+      case 'STAND_UP':
+        res = standUp(state, pid);
+        break;
+      case 'TOGGLE_READY':
+        res = toggleReady(state, pid, msg.ready);
+        break;
+      case 'ADD_BOT':
+        res = addBot(state, pid, msg.seatIndex !== undefined ? Number(msg.seatIndex) : undefined);
+        break;
+      case 'REMOVE_BOT':
+        res = removeBot(state, pid, Number(msg.seatIndex));
+        break;
+      case 'UPDATE_CONFIG':
+        res = updateConfig(state, pid, msg.config || {});
+        break;
+      case 'REBUY':
+        res = rebuyChips(state, pid);
+        break;
+      case 'START_GAME':
+        res = startGame(state, pid);
+        break;
+      case 'NEXT_HAND':
+        res = startNextHand(state, pid);
+        break;
+      case 'RESET_GAME':
+        res = resetGame(state, pid);
+        break;
+      case 'EXCHANGE_BODY_PART':
+        res = exchangeBodyPartForChips(state, pid);
+        break;
+      case 'REDEEM_BODY_PART':
+        res = redeemBodyPart(state, pid, msg.part || undefined);
+        break;
+      case 'BET_ACTION':
+        res = handleBetAction(state, pid, msg.action, msg.raiseTo);
+        break;
+      case 'CHEAT_SWAP_START':
+        res = startCheatSwap(state, pid, Number(msg.slotIndex) === 1 ? 1 : 0);
+        break;
+      case 'CHEAT_SWAP_RESOLVE':
+        res = resolveCheatSwap(
+          state,
+          pid,
+          String(msg.sessionId || ''),
+          Boolean(msg.hitSuccess),
+          Number(msg.chosenIndex)
+        );
+        break;
+      case 'CHEAT_BRIBE_START': {
+        const rewardType =
+          msg.rewardType === 'PEEK' ? 'PEEK' : msg.rewardType === 'DEAL_FAVOR' ? 'DEAL_FAVOR' : 'SPECIFY_DEAL';
+        res = startCheatBribe(state, pid, Number(msg.amount), rewardType);
+        break;
+      }
+      case 'CHEAT_BRIBE_RESOLVE':
+        res = resolveCheatBribe(state, pid, String(msg.sessionId || ''), Boolean(msg.success));
+        break;
+      case 'CHEAT_BRIBE_PICK':
+        res = acceptBribeCard(state, pid, String(msg.cardId || ''), Number(msg.slotIndex) === 1 ? 1 : 0);
+        break;
+      case 'CHEAT_BRIBE_SPECIFY':
+        res = specifyBribeDeal(state, pid, String(msg.cardId || ''));
+        break;
+      case 'CALL_OBJECTION':
+        res = callObjection(state, pid, Number(msg.targetSeatIndex));
+        break;
+      default:
+        sendError(ws, `未知消息类型: ${type}`);
+        return;
+    }
+
+    if (!res.ok) {
+      sendError(ws, res.error || '操作失败');
+      return;
+    }
+
+    emitSideEffects(roomCode, res.effects);
+    broadcastRoomState(roomCode);
+    scheduleBotTurnIfNeeded(roomCode);
+  }
+
+  // HTTP server: static files + health + public room list
+  const httpServer = http.createServer((req, res) => {
+    const reqUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+    const pathname = decodeURIComponent(reqUrl.pathname);
+
+    if (pathname === '/api/health') {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(
+        JSON.stringify({
+          ok: true,
+          service: 'cheat-texas-holdem',
+          rooms: rooms.size,
+          uptimeSec: Math.floor(process.uptime()),
+        })
+      );
+      return;
+    }
+
+    if (pathname === '/api/rooms') {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: true, rooms: listPublicRooms() }));
+      return;
+    }
+
+    // Serve static frontend from dist/
+    if (!fs.existsSync(distDir)) {
+      res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('前端尚未构建，请先运行 npm run build');
+      return;
+    }
+
+    let filePath = path.join(distDir, pathname === '/' ? 'index.html' : pathname);
+    // Prevent path traversal
+    if (!filePath.startsWith(distDir)) {
+      res.writeHead(403);
+      res.end('Forbidden');
+      return;
+    }
+
+    if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+      // SPA fallback
+      filePath = path.join(distDir, 'index.html');
+    }
+
+    const ext = path.extname(filePath).toLowerCase();
+    const contentType = MIME_TYPES[ext] || 'application/octet-stream';
+    res.writeHead(200, { 'Content-Type': contentType });
+    fs.createReadStream(filePath).pipe(res);
+  });
+
+  const wss = new WebSocketServer({ server: httpServer, path: '/ws' });
+
+  wss.on('connection', (ws) => {
+    const meta = {
+      playerId: generatePlayerId(),
+      roomCode: null,
+      isAlive: true,
+    };
+    socketMeta.set(ws, meta);
+
+    safeSend(ws, { type: 'CONNECTED', serverTime: Date.now() });
+
+    ws.on('pong', () => {
+      meta.isAlive = true;
+    });
+
+    ws.on('message', (data) => handleMessage(ws, data));
+
+    ws.on('close', () => {
+      detachSocketFromRoom(ws, false);
+    });
+  });
+
+  const heartbeat = setInterval(() => {
+    for (const ws of wss.clients) {
+      const meta = socketMeta.get(ws);
+      if (!meta) continue;
+      if (!meta.isAlive) {
+        ws.terminate();
+        continue;
+      }
+      meta.isAlive = false;
+      ws.ping();
+    }
+  }, keepaliveMs);
+  if (typeof heartbeat.unref === 'function') heartbeat.unref();
+
+  return {
+    httpServer,
+    wss,
+    rooms,
+    listen() {
+      return new Promise((resolve) => {
+        httpServer.listen(port, host, () => {
+          const addr = httpServer.address();
+          resolve(addr);
+        });
+      });
+    },
+    close() {
+      clearInterval(heartbeat);
+      for (const room of rooms.values()) {
+        clearBotTimer(room);
+        if (room.cleanupTimer) clearTimeout(room.cleanupTimer);
+      }
+      rooms.clear();
+      return new Promise((resolve) => {
+        for (const ws of wss.clients) ws.terminate();
+        wss.close(() => httpServer.close(() => resolve()));
+      });
+    },
+  };
+}
+
+const isDirectRun =
+  process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+
+if (isDirectRun) {
+  const srv = createPokerServer();
+  srv.listen().then((addr) => {
+    const actualPort = typeof addr === 'object' && addr ? addr.port : Number(process.env.PORT || 3001);
+    const ips = getLocalLanIps();
+    console.log('');
+    console.log('  德州扑克 · 自建一体化服务器已启动！');
+    console.log(`  本机访问:   http://127.0.0.1:${actualPort}`);
+    for (const ip of ips) {
+      console.log(`  局域网访问: http://${ip}:${actualPort}`);
+    }
+    console.log(`  WebSocket:  ws://127.0.0.1:${actualPort}/ws`);
+    console.log(`  健康检查:   http://127.0.0.1:${actualPort}/api/health`);
+    console.log('');
+  });
+}

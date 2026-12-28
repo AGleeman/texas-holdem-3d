@@ -1,0 +1,173 @@
+import React, { useState } from 'react';
+import type { PublicRoomSummary } from '../net/wsClient.js';
+
+interface LobbyScreenProps {
+  connected: boolean;
+  initialName: string;
+  initialRoomCode: string;
+  rooms: PublicRoomSummary[];
+  error: string | null;
+  onStartLocal: (name: string, startingChips: number) => void;
+  onCreateRoom: (name: string, startingChips: number) => void;
+  onJoinRoom: (roomCode: string, name: string) => void;
+  onRefreshRooms: () => void;
+  onOpenRules: () => void;
+}
+
+const CHIP_PRESETS = [500, 1000, 2000, 5000, 10000];
+
+export const LobbyScreen: React.FC<LobbyScreenProps> = ({
+  connected,
+  initialName,
+  initialRoomCode,
+  rooms,
+  error,
+  onStartLocal,
+  onCreateRoom,
+  onJoinRoom,
+  onRefreshRooms,
+  onOpenRules,
+}) => {
+  const [name, setName] = useState(initialName || '火柴人玩家');
+  const [chipsText, setChipsText] = useState('1000');
+  const [roomCode, setRoomCode] = useState(initialRoomCode);
+
+  const validName = name.trim() || '火柴人玩家';
+  const parsedChips = Math.floor(Number(chipsText));
+  const safeChips = Number.isFinite(parsedChips) && parsedChips >= 100 ? Math.min(100000, parsedChips) : 1000;
+  const previewSb = Math.max(1, Math.round(safeChips / 100));
+  const previewBb = previewSb * 2;
+
+  return (
+    <div className="lobby-backdrop">
+      <div className="lobby-card">
+        <div className="lobby-header">
+          <div className="lobby-badge">2–10 人 3D 多人联机</div>
+          <h1>德州扑克</h1>
+          <p className="lobby-subtitle">
+            2–10 人 3D 多人联机德州扑克 · 魔鬼契约牌桌
+          </p>
+        </div>
+
+        <div className="lobby-status-row">
+          <span className={`conn-pill ${connected ? 'conn-ok' : 'conn-wait'}`}>
+            {connected ? '多人服务器已连接' : '正在连接多人服务器…（离线时可先单人练习）'}
+          </span>
+          <button className="btn btn-ghost btn-sm" onClick={onOpenRules}>
+            玩法说明
+          </button>
+        </div>
+
+        {error && <div className="lobby-error">{error}</div>}
+
+        <div className="lobby-form">
+          <label className="field-label">
+            你的昵称
+            <input
+              type="text"
+              maxLength={14}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="输入昵称"
+            />
+          </label>
+
+          <div className="field-label">
+            开局初始筹码（多人与练习通用，默认盲注 {previewSb}/{previewBb}）
+            <div className="chip-preset-row">
+              {CHIP_PRESETS.map((val) => (
+                <button
+                  key={val}
+                  type="button"
+                  className={`btn btn-xs ${safeChips === val ? 'btn-gold' : 'btn-ghost'}`}
+                  onClick={() => setChipsText(String(val))}
+                >
+                  {val}
+                </button>
+              ))}
+              <input
+                type="number"
+                className="chip-custom-input"
+                min={100}
+                max={100000}
+                step={100}
+                value={chipsText}
+                onChange={(e) => setChipsText(e.target.value)}
+                onBlur={() => setChipsText(String(safeChips))}
+                placeholder="自定义"
+              />
+            </div>
+          </div>
+
+          <div className="online-panel">
+            <button
+              className="btn btn-gold btn-lg"
+              disabled={!connected}
+              onClick={() => onCreateRoom(validName, safeChips)}
+            >
+              创建多人房间（初始 {safeChips} 筹码）
+            </button>
+
+            <div className="join-row">
+              <input
+                type="text"
+                maxLength={6}
+                value={roomCode}
+                onChange={(e) => setRoomCode(e.target.value.toUpperCase())}
+                placeholder="输入房间号 (如 ABCD)"
+              />
+              <button
+                className="btn btn-primary"
+                disabled={!connected || !roomCode.trim()}
+                onClick={() => onJoinRoom(roomCode.trim().toUpperCase(), validName)}
+              >
+                加入房间
+              </button>
+            </div>
+
+            <div className="lobby-rooms">
+              <div className="lobby-rooms-head">
+                <span>活跃联机房间 ({rooms.length})</span>
+                <button className="btn btn-ghost btn-xs" onClick={onRefreshRooms} disabled={!connected}>
+                  刷新
+                </button>
+              </div>
+              {rooms.length === 0 ? (
+                <div className="lobby-empty">暂无公开房间，点上方创建即可邀请好友</div>
+              ) : (
+                <div className="room-list">
+                  {rooms.map((r) => (
+                    <div key={r.roomCode} className="room-item">
+                      <div>
+                        <div className="room-item-title">
+                          房间 <strong>{r.roomCode}</strong> · 房主 {r.hostName}
+                        </div>
+                        <div className="room-item-meta">
+                          {r.playerCount}/{r.maxSeats} 人 · 盲注 {r.blinds} · {r.street === 'WAITING' ? '等待中' : `第 ${r.handNumber} 手`}
+                        </div>
+                      </div>
+                      <button
+                        className="btn btn-secondary btn-sm"
+                        disabled={!connected}
+                        onClick={() => onJoinRoom(r.roomCode, validName)}
+                      >
+                        进入
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <button
+            className="btn btn-secondary"
+            onClick={() => onStartLocal(validName, safeChips)}
+          >
+            单人本地练习（免服务器 · 可加 AI）
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

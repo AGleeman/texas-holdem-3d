@@ -1,0 +1,715 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { Card, ClientRoomView, ObjectionResultEvent } from './engine/types.js';
+import { formatRank } from './engine/pokerEval.js';
+import { PokerTableScene } from './scene/PokerTableScene.js';
+import {
+  GameWsClient,
+  getOrCreatePlayerToken,
+  loadSavedName,
+  saveName,
+  type GameTransport,
+  type PublicRoomSummary,
+  type ServerMessage,
+} from './net/wsClient.js';
+import { LocalGameClient } from './net/localEngineAdapter.js';
+import { LobbyScreen } from './ui/LobbyScreen.js';
+import { PlayerStatusStrip } from './ui/PlayerStatusStrip.js';
+import { ActionBar } from './ui/ActionBar.js';
+import { CheatSwapQteModal } from './ui/CheatSwapQteModal.js';
+import { CheatBribeQteModal } from './ui/CheatBribeQteModal.js';
+import { ObjectionModal } from './ui/ObjectionModal.js';
+import { PenaltyBanner } from './ui/PenaltyBanner.js';
+import { ScoreboardModal } from './ui/ScoreboardModal.js';
+import { RedeemModal } from './ui/RedeemModal.js';
+import { RulesModal } from './ui/RulesModal.js';
+import { DevilIntroOverlay, type IntroPhase } from './ui/DevilIntroOverlay.js';
+import { DevilExitOverlay, type DevilExitData } from './ui/DevilExitOverlay.js';
+
+type PendingRoomEntry =
+  | { mode: 'local'; name: string; startingChips: number }
+  | { mode: 'create'; name: string; startingChips: number }
+  | { mode: 'join'; roomCode: string; name: string };
+
+const SPOKEN_SUIT: Record<Card['suit'], string> = {
+  S: '黑桃',
+  H: '红桃',
+  D: '方块',
+  C: '梅花',
+};
+
+function formatCardSubtitle(card: Card): string {
+  return `${SPOKEN_SUIT[card.suit]} ${formatRank(card.rank)}`;
+}
+
+export function App() {
+  const wsClientRef = useRef<GameWsClient | null>(null);
+  const localClientRef = useRef<LocalGameClient | null>(null);
+  const activeClientRef = useRef<GameTransport | null>(null);
+  const sceneContainerRef = useRef<HTMLDivElement | null>(null);
+  const sceneRef = useRef<PokerTableScene | null>(null);
+
+  const [isLocal, setIsLocal] = useState(false);
+  const [connected, setConnected] = useState(false);
+  const [rooms, setRooms] = useState<PublicRoomSummary[]>([]);
+  const [view, setView] = useState<ClientRoomView | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const [lobbyError, setLobbyError] = useState<string | null>(null);
+
+  const [yawDeg, setYawDeg] = useState(0);
+  const [showRules, setShowRules] = useState(false);
+  const [showScoreboard, setShowScoreboard] = useState(false);
+  const [showRedeemModal, setShowRedeemModal] = useState(false);
+  const [showSwapModal, setShowSwapModal] = useState(false);
+  const [showBribeModal, setShowBribeModal] = useState(false);
+  const [showObjectionModal, setShowObjectionModal] = useState(false);
+  const [penaltyEvent, setPenaltyEvent] = useState<ObjectionResultEvent | null>(null);
+  const [pendingEntry, setPendingEntry] = useState<PendingRoomEntry | null>(null);
+  const [introPhase, setIntroPhase] = useState<IntroPhase | null>(null);
+  const [autoSeatPending, setAutoSeatPending] = useState(false);
+  const [devilExitData, setDevilExitData] = useState<DevilExitData | null>(null);
+
+  const introTimersRef = useRef<number[]>([]);
+  const pendingWalkInRef = useRef(false);
+  const hasViewRef = useRef(false);
+  const hasSelfSeatRef = useRef(false);
+
+  const clearIntroTimers = useCallback(() => {
+    introTimersRef.current.forEach((id) => window.clearTimeout(id));
+    introTimersRef.current = [];
+  }, []);
+
+  const initialRoomFromUrl = useMemo(() => {
+    try {
+      return (new URLSearchParams(window.location.search).get('room') || '').toUpperCase();
+    } catch {
+      return '';
+    }
+  }, []);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    window.setTimeout(() => {
+      setToast((cur) => (cur === msg ? null : cur));
+    }, 2600);
+  }, []);
+
+  const handleServerMsg = useCallback(
+    (msg: ServerMessage) => {
+      if (msg.type === 'ROOM_LIST') {
+        setRooms(msg.rooms);
+      } else if (msg.type === 'ROOM_STATE') {
+        setLobbyError(null);
+        setView(msg.view);
+      } else if (msg.type === 'TWITCH') {
+        sceneRef.current?.triggerTwitch(
+          msg.twitch.seatIndex,
+          msg.twitch.durationMs,
+          msg.twitch.amplitude,
+          msg.twitch.frequency
+        );
+      } else if (msg.type === 'DEALER_NOD') {
+        sceneRef.current?.triggerDealerNod();
+      } else if (msg.type === 'PART_LOSS') {
+        sceneRef.current?.triggerPopOff(msg.partLoss.seatIndex, msg.partLoss.part);
+      } else if (msg.type === 'OBJECTION_EVENT') {
+        if (msg.event.beheaded) {
+          sceneRef.current?.triggerPopOff(msg.event.accuserSeat, 'head');
+        } else if (msg.event.lostPart) {
+          const victimSeat = msg.event.caught ? msg.event.targetSeat : msg.event.accuserSeat;
+          sceneRef.current?.triggerPopOff(victimSeat, msg.event.lostPart);
+        }
+        setPenaltyEvent(msg.event);
+      } else if (msg.type === 'LEFT_ROOM') {
+        clearIntroTimers();
+        setIntroPhase(null);
+        setPendingEntry(null);
+        setAutoSeatPending(false);
+        pendingWalkInRef.current = false;
+        setView(null);
+        setIsLocal(false);
+        setShowScoreboard(false);
+        setShowRedeemModal(false);
+        activeClientRef.current = wsClientRef.current;
+        wsClientRef.current?.send({ type: 'LIST_ROOMS' });
+      } else if (msg.type === 'ERROR') {
+        if (!hasViewRef.current) {
+          clearIntroTimers();
+          setIntroPhase(null);
+          setPendingEntry(null);
+          setAutoSeatPending(false);
+          pendingWalkInRef.current = false;
+        }
+        setLobbyError(msg.error);
+        showToast(msg.error);
+      }
+    },
+    [clearIntroTimers, showToast]
+  );
+
+  useEffect(() => {
+    const localClient = new LocalGameClient();
+    const wsClient = new GameWsClient();
+    localClientRef.current = localClient;
+    wsClientRef.current = wsClient;
+    activeClientRef.current = wsClient;
+
+    const unsubStatus = wsClient.onStatus((ok) => setConnected(ok));
+    const unsubWsMsg = wsClient.onMessage(handleServerMsg);
+    const unsubLocalMsg = localClient.onMessage(handleServerMsg);
+
+    wsClient.connect();
+
+    return () => {
+      clearIntroTimers();
+      unsubStatus();
+      unsubWsMsg();
+      unsubLocalMsg();
+      localClient.disconnect();
+      wsClient.disconnect();
+    };
+  }, [clearIntroTimers, handleServerMsg]);
+
+  useEffect(() => {
+    hasViewRef.current = Boolean(view);
+    hasSelfSeatRef.current = Boolean(view?.seats.some((s) => s?.isSelf));
+  }, [view]);
+
+  useEffect(() => {
+    if (!autoSeatPending || !view) return;
+    const alreadySeated = view.seats.some((s) => s?.isSelf);
+    if (!alreadySeated) {
+      const targetIdx = !view.seats[4] ? 4 : view.seats.findIndex((s) => !s);
+      if (targetIdx >= 0) {
+        activeClientRef.current?.send({ type: 'SIT_DOWN', seatIndex: targetIdx });
+      }
+    }
+    setAutoSeatPending(false);
+  }, [autoSeatPending, view]);
+
+  useEffect(() => {
+    if (!view) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        setShowScoreboard((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [view]);
+
+  useEffect(() => {
+    if (!view || !sceneContainerRef.current) {
+      if (sceneRef.current) {
+        sceneRef.current.dispose();
+        sceneRef.current = null;
+      }
+      return;
+    }
+
+    if (!sceneRef.current) {
+      sceneRef.current = new PokerTableScene(sceneContainerRef.current, {
+        onSeatClick: (seatIndex) => {
+          if (!hasSelfSeatRef.current) {
+            activeClientRef.current?.send({ type: 'SIT_DOWN', seatIndex });
+          }
+        },
+        onYawChange: (deg) => setYawDeg(deg),
+      });
+    }
+    sceneRef.current.syncState(view);
+    if (pendingWalkInRef.current) {
+      sceneRef.current.playSeatWalkIn(1.4);
+      pendingWalkInRef.current = false;
+    }
+  }, [view]);
+
+  useEffect(() => {
+    if (view?.selfPrivate?.activeSwapSession) setShowSwapModal(true);
+    if (view?.selfPrivate?.activeBribeSession || view?.selfPrivate?.bribeSpecifyPending) {
+      setShowBribeModal(true);
+    }
+  }, [
+    view?.selfPrivate?.activeSwapSession,
+    view?.selfPrivate?.activeBribeSession,
+    view?.selfPrivate?.bribeSpecifyPending,
+  ]);
+
+  useEffect(() => {
+    if (view && (view.street === 'WAITING' || view.street === 'SHOWDOWN' || view.street === 'GAME_OVER')) {
+      setShowSwapModal(false);
+      setShowBribeModal(false);
+    }
+  }, [view?.street]);
+
+  const executeRoomEntry = useCallback((entry: PendingRoomEntry) => {
+    if (entry.mode === 'local') {
+      setIsLocal(true);
+      setAutoSeatPending(false);
+      activeClientRef.current = localClientRef.current;
+      localClientRef.current?.send({
+        type: 'CREATE_ROOM',
+        name: entry.name,
+        playerToken: 'local-player',
+        config: { startingChips: entry.startingChips },
+      });
+    } else if (entry.mode === 'create') {
+      setIsLocal(false);
+      setAutoSeatPending(true);
+      activeClientRef.current = wsClientRef.current;
+      wsClientRef.current?.send({
+        type: 'CREATE_ROOM',
+        name: entry.name,
+        playerToken: getOrCreatePlayerToken(),
+        config: { startingChips: entry.startingChips },
+      });
+    } else {
+      setIsLocal(false);
+      setAutoSeatPending(true);
+      activeClientRef.current = wsClientRef.current;
+      wsClientRef.current?.send({
+        type: 'JOIN_ROOM',
+        roomCode: entry.roomCode,
+        name: entry.name,
+        playerToken: getOrCreatePlayerToken(),
+      });
+    }
+  }, []);
+
+  const handleStartLocal = (name: string, startingChips: number) => {
+    saveName(name);
+    setLobbyError(null);
+    clearIntroTimers();
+    setPendingEntry({ mode: 'local', name, startingChips });
+    setIntroPhase('devil_ask');
+  };
+
+  const handleCreateRoom = (name: string, startingChips: number) => {
+    saveName(name);
+    setLobbyError(null);
+    clearIntroTimers();
+    setPendingEntry({ mode: 'create', name, startingChips });
+    setIntroPhase('devil_ask');
+  };
+
+  const handleJoinRoom = (roomCode: string, name: string) => {
+    saveName(name);
+    setLobbyError(null);
+    clearIntroTimers();
+    setPendingEntry({ mode: 'join', roomCode, name });
+    setIntroPhase('devil_ask');
+  };
+
+  const handleIntroConfirm = () => {
+    if (!pendingEntry) return;
+    clearIntroTimers();
+    executeRoomEntry(pendingEntry);
+    setIntroPhase('branding');
+    const t1 = window.setTimeout(() => {
+      setIntroPhase('entering');
+      pendingWalkInRef.current = true;
+      if (sceneRef.current) {
+        sceneRef.current.playSeatWalkIn(1.4);
+        pendingWalkInRef.current = false;
+      }
+    }, 2200);
+    const t2 = window.setTimeout(() => {
+      setIntroPhase(null);
+      setPendingEntry(null);
+      showToast('席位烙印已成，欢迎入座');
+    }, 3650);
+    introTimersRef.current = [t1, t2];
+  };
+
+  const handleIntroDecline = () => {
+    clearIntroTimers();
+    setIntroPhase(null);
+    setPendingEntry(null);
+    setAutoSeatPending(false);
+    pendingWalkInRef.current = false;
+  };
+
+  const handleIntroSkip = () => {
+    clearIntroTimers();
+    if (introPhase === 'devil_ask' && pendingEntry) {
+      executeRoomEntry(pendingEntry);
+    }
+    pendingWalkInRef.current = false;
+    sceneRef.current?.skipSeatWalkIn();
+    setIntroPhase(null);
+    setPendingEntry(null);
+  };
+
+  const handleCopyInvite = () => {
+    if (!view || isLocal) return;
+    const url = `${window.location.origin}${window.location.pathname}?room=${view.roomCode}`;
+    navigator.clipboard?.writeText(url).then(
+      () => showToast(`已复制邀请链接：${url}`),
+      () => showToast(`房间号：${view.roomCode}`)
+    );
+  };
+
+  const selfSeat = view?.seats.find((s) => s?.isSelf) ?? null;
+  const isBlindMode = Boolean(selfSeat && !selfSeat.dead && selfSeat.visionState === 'blind' && view?.street !== 'GAME_OVER');
+
+  const handleRequestLeaveRoom = () => {
+    const leavingSeat = selfSeat;
+    if (leavingSeat && leavingSeat.netProfit <= 0) {
+      setDevilExitData({
+        playerName: leavingSeat.name,
+        seatNumber: leavingSeat.seatIndex + 1,
+        netProfit: leavingSeat.netProfit,
+        chips: leavingSeat.chips,
+        dead: leavingSeat.dead,
+        beheaded: leavingSeat.beheaded,
+      });
+    } else if (leavingSeat && leavingSeat.netProfit > 0) {
+      showToast(`带着 +${leavingSeat.netProfit} 盈利活着走出赌局！`);
+    }
+    activeClientRef.current?.clearPendingRoom();
+    activeClientRef.current?.send({ type: 'LEAVE_ROOM' });
+  };
+
+  return (
+    <div className="app-root">
+      {!view ? (
+        <LobbyScreen
+          connected={connected}
+          initialName={loadSavedName()}
+          initialRoomCode={initialRoomFromUrl}
+          rooms={rooms}
+          error={lobbyError}
+          onStartLocal={handleStartLocal}
+          onCreateRoom={handleCreateRoom}
+          onJoinRoom={handleJoinRoom}
+          onRefreshRooms={() => wsClientRef.current?.send({ type: 'LIST_ROOMS' })}
+          onOpenRules={() => setShowRules(true)}
+        />
+      ) : (
+        <div className="game-viewport">
+          <div className="scene-container" ref={sceneContainerRef} />
+
+          {selfSeat?.visionState === 'left_only' && !selfSeat.dead && view.street !== 'GAME_OVER' && (
+            <>
+              <div className="vision-overlay vision-left-only" aria-hidden="true" />
+              <div className="right-eye-hint">
+                右眼已失（右侧视野变黑，不影响看牌）
+              </div>
+            </>
+          )}
+
+          {selfSeat?.visionState === 'right_only' && !selfSeat.dead && view.street !== 'GAME_OVER' && (
+            <div className="vision-overlay vision-right-only" aria-hidden="true" />
+          )}
+
+          {isBlindMode && selfSeat && (
+            <>
+              <div className="vision-overlay vision-blind" aria-hidden="true" />
+              <div className="blind-subtitles">
+                <div className="blind-sub-title">【双目失明 · 字幕模式】</div>
+                <div className="blind-sub-line">
+                  <strong>你的底牌：</strong>
+                  {selfSeat.folded
+                    ? '已弃牌'
+                    : selfSeat.holeCards && selfSeat.holeCards.length > 0
+                    ? selfSeat.holeCards.map(formatCardSubtitle).join('、')
+                    : '尚未发牌'}
+                </div>
+                <div className="blind-sub-line">
+                  <strong>公共牌：</strong>
+                  {view.communityCards.length > 0
+                    ? view.communityCards.map(formatCardSubtitle).join('、')
+                    : '尚未发出'}
+                </div>
+                <div className="blind-sub-line">
+                  <strong>牌局：</strong>
+                  底池 {view.pot} · 当前最高注 {view.currentBet} ·{' '}
+                  {view.currentTurnSeatIndex !== null
+                    ? view.currentTurnSeatIndex === selfSeat.seatIndex
+                      ? '轮到你行动'
+                      : `轮到 #${view.currentTurnSeatIndex + 1} 号行动`
+                    : view.street === 'SHOWDOWN'
+                    ? '本手已摊牌'
+                    : '等待开始'}
+                </div>
+                {view.selfPrivate?.peekInfo && (
+                  <div className="blind-sub-peek">
+                    <strong>荷官暗语：</strong>
+                    {view.selfPrivate.peekInfo.description}
+                  </div>
+                )}
+                <div className="blind-sub-logs">
+                  {view.logs.slice(-3).map((l) => (
+                    <div key={l.id}>• {l.text}</div>
+                  ))}
+                </div>
+              </div>
+            </>
+          )}
+
+          {selfSeat?.dead && view.street !== 'GAME_OVER' && (
+            <div className="dead-spectator-banner">你已输光阵亡 · 观战中</div>
+          )}
+
+          {selfSeat?.holdPose === 'mouth' &&
+            !isBlindMode &&
+            !selfSeat.dead &&
+            view.street !== 'WAITING' &&
+            view.street !== 'GAME_OVER' && (
+              <div className="mouth-pose-badge">
+                牙齿叼牌视角：看不见荷官
+              </div>
+            )}
+
+          {(selfSeat?.holdPose === 'right_foot' || selfSeat?.holdPose === 'left_foot') &&
+            !isBlindMode &&
+            !selfSeat.dead &&
+            view.street !== 'WAITING' &&
+            view.street !== 'GAME_OVER' && (
+              <div className="foot-pose-badge">
+                翘凳仰视视角：{selfSeat.holdPose === 'right_foot' ? '右脚' : '左脚'}拿牌
+              </div>
+            )}
+
+          <PlayerStatusStrip
+            view={view}
+            isLocal={isLocal}
+            yawDeg={yawDeg}
+            onCopyInvite={handleCopyInvite}
+            onResetYaw={() => sceneRef.current?.resetCameraYaw()}
+            onOpenScoreboard={() => setShowScoreboard(true)}
+            onOpenRules={() => setShowRules(true)}
+            onLeaveRoom={handleRequestLeaveRoom}
+          />
+
+          {selfSeat && !isBlindMode && view.street !== 'GAME_OVER' && (
+            <div className="touch-look-bar">
+              <button
+                className="touch-look-btn"
+                onClick={() => sceneRef.current?.nudgeCameraYaw(0.45)}
+              >
+                ◀ 左看
+              </button>
+              <button
+                className="touch-look-btn"
+                onClick={() => sceneRef.current?.resetCameraYaw()}
+              >
+                回正
+              </button>
+              <button
+                className="touch-look-btn"
+                onClick={() => sceneRef.current?.nudgeCameraYaw(-0.45)}
+              >
+                右看 ▶
+              </button>
+            </div>
+          )}
+
+          {selfSeat && !isBlindMode && view.street !== 'GAME_OVER' && (
+            <div className="camera-hint hide-sm">
+              左右拖动鼠标或按 A / D 观察 · Tab 计分榜
+            </div>
+          )}
+
+          {!isBlindMode && view.street !== 'GAME_OVER' && (
+            <div className="activity-log hide-sm">
+              {view.logs.slice(-5).map((entry) => (
+                <div key={entry.id} className="log-line">{entry.text}</div>
+              ))}
+            </div>
+          )}
+
+          <ActionBar
+            view={view}
+            onToggleReady={() => activeClientRef.current?.send({ type: 'TOGGLE_READY' })}
+            onStartGame={() => activeClientRef.current?.send({ type: 'START_GAME' })}
+            onNextHand={() => activeClientRef.current?.send({ type: 'NEXT_HAND' })}
+            onAddBot={() => activeClientRef.current?.send({ type: 'ADD_BOT' })}
+            onRemoveLastBot={() => {
+              const lastBot = [...view.seats].reverse().find((s) => s?.isBot);
+              if (lastBot) activeClientRef.current?.send({ type: 'REMOVE_BOT', seatIndex: lastBot.seatIndex });
+            }}
+            onUpdateConfig={(partial) => activeClientRef.current?.send({ type: 'UPDATE_CONFIG', config: partial })}
+            onRebuy={() => activeClientRef.current?.send({ type: 'REBUY' })}
+            onExchangeBodyPart={() => activeClientRef.current?.send({ type: 'EXCHANGE_BODY_PART' })}
+            onOpenRedeem={() => setShowRedeemModal(true)}
+            onBetAction={(action, raiseTo) =>
+              activeClientRef.current?.send({ type: 'BET_ACTION', action, raiseTo })
+            }
+            onOpenSwapQte={() => setShowSwapModal(true)}
+            onOpenBribeQte={() => setShowBribeModal(true)}
+            onOpenObjection={() => setShowObjectionModal(true)}
+          />
+
+          {view.street === 'GAME_OVER' && (
+            <div className="gameover-overlay">
+              <div className="gameover-card">
+                <div className="gameover-tag">
+                  {selfSeat?.beheaded ? 'BEHEADED' : selfSeat?.dead ? 'YOU DIED' : 'GAME OVER'}
+                </div>
+                <h1>
+                  {selfSeat?.beheaded
+                    ? '已被砍头 · 游戏结束'
+                    : selfSeat?.dead
+                    ? '你死了 · 游戏结束'
+                    : '对局结束'}
+                </h1>
+                <p className="gameover-reason">{view.gameOverReason || '对局已结束'}</p>
+                {selfSeat && (
+                  <div className="gameover-chips">
+                    最终筹码：<strong className="gold-text">{selfSeat.chips}</strong>
+                    {' · '}
+                    <span
+                      className={
+                        selfSeat.netProfit > 0
+                          ? 'profit-up'
+                          : selfSeat.netProfit < 0
+                          ? 'profit-down'
+                          : 'profit-even'
+                      }
+                    >
+                      {selfSeat.netProfit > 0
+                        ? `+${selfSeat.netProfit} 水上`
+                        : selfSeat.netProfit < 0
+                        ? `${selfSeat.netProfit} 水下`
+                        : '0 平水'}
+                    </span>
+                  </div>
+                )}
+                <div className="gameover-actions">
+                  <button
+                    className="btn btn-secondary btn-lg"
+                    onClick={() => setShowScoreboard(true)}
+                  >
+                    查看计分榜
+                  </button>
+                  {view.isHost && (
+                    <button
+                      className="btn btn-gold btn-lg"
+                      onClick={() => activeClientRef.current?.send({ type: 'RESET_GAME' })}
+                    >
+                      重新开始
+                    </button>
+                  )}
+                  <button
+                    className="btn btn-ghost btn-lg"
+                    onClick={handleRequestLeaveRoom}
+                  >
+                    返回首页
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {showSwapModal && selfSeat?.holeCards && view.selfPrivate && view.street !== 'GAME_OVER' && (
+            <CheatSwapQteModal
+              holeCards={selfSeat.holeCards}
+              session={view.selfPrivate.activeSwapSession}
+              difficulty={view.selfPrivate.qteDifficulty}
+              onStartSwap={(slotIndex) =>
+                activeClientRef.current?.send({ type: 'CHEAT_SWAP_START', slotIndex })
+              }
+              onResolveSwap={(sessionId, hitSuccess, chosenIndex) => {
+                activeClientRef.current?.send({
+                  type: 'CHEAT_SWAP_RESOLVE',
+                  sessionId,
+                  hitSuccess,
+                  chosenIndex,
+                });
+                setShowSwapModal(false);
+              }}
+              onCancel={() => setShowSwapModal(false)}
+            />
+          )}
+
+          {showBribeModal && selfSeat?.holeCards && view.selfPrivate && view.street !== 'GAME_OVER' && (
+            <CheatBribeQteModal
+              chips={selfSeat.chips}
+              bigBlind={view.config.bigBlind}
+              holdPose={selfSeat.holdPose}
+              holeCards={selfSeat.holeCards}
+              communityCards={view.communityCards}
+              difficulty={view.selfPrivate.qteDifficulty}
+              session={view.selfPrivate.activeBribeSession}
+              specifyPending={view.selfPrivate.bribeSpecifyPending}
+              onStartBribe={(amount, rewardType) =>
+                activeClientRef.current?.send({ type: 'CHEAT_BRIBE_START', amount, rewardType })
+              }
+              onResolveBribe={(sessionId, success) => {
+                const rt = view.selfPrivate?.activeBribeSession?.rewardType;
+                activeClientRef.current?.send({ type: 'CHEAT_BRIBE_RESOLVE', sessionId, success });
+                if (!success || rt !== 'SPECIFY_DEAL') {
+                  setShowBribeModal(false);
+                }
+              }}
+              onSpecifyDeal={(cardId) => {
+                activeClientRef.current?.send({ type: 'CHEAT_BRIBE_SPECIFY', cardId });
+                setShowBribeModal(false);
+              }}
+              onCancel={() => setShowBribeModal(false)}
+            />
+          )}
+
+          {showObjectionModal && view.street !== 'GAME_OVER' && (
+            <ObjectionModal
+              seats={view.seats}
+              bigBlind={view.config.bigBlind}
+              onAccuse={(targetSeatIndex) => {
+                activeClientRef.current?.send({ type: 'CALL_OBJECTION', targetSeatIndex });
+                setShowObjectionModal(false);
+              }}
+              onClose={() => setShowObjectionModal(false)}
+            />
+          )}
+
+          {penaltyEvent && view.street !== 'GAME_OVER' && (
+            <PenaltyBanner
+              event={penaltyEvent}
+              onDismiss={() => setPenaltyEvent(null)}
+            />
+          )}
+
+          {showRedeemModal && selfSeat && view.selfPrivate && view.street !== 'GAME_OVER' && (
+            <RedeemModal
+              chips={selfSeat.chips}
+              parts={view.selfPrivate.redeemableParts}
+              onRedeem={(part) => {
+                activeClientRef.current?.send({ type: 'REDEEM_BODY_PART', part });
+              }}
+              onClose={() => setShowRedeemModal(false)}
+            />
+          )}
+
+          {showScoreboard && (
+            <ScoreboardModal view={view} onClose={() => setShowScoreboard(false)} />
+          )}
+        </div>
+      )}
+
+      {showRules && <RulesModal onClose={() => setShowRules(false)} />}
+
+      {introPhase !== null && (
+        <DevilIntroOverlay
+          phase={introPhase}
+          playerName={pendingEntry?.name || selfSeat?.name || '旅人'}
+          seatNumber={selfSeat ? selfSeat.seatIndex + 1 : pendingEntry?.mode === 'local' ? 5 : null}
+          onConfirm={handleIntroConfirm}
+          onDecline={handleIntroDecline}
+          onSkip={handleIntroSkip}
+        />
+      )}
+
+      {devilExitData && (
+        <DevilExitOverlay
+          data={devilExitData}
+          onFinish={() => setDevilExitData(null)}
+        />
+      )}
+
+      {toast && <div className="toast-bar">{toast}</div>}
+    </div>
+  );
+}
+export default App;

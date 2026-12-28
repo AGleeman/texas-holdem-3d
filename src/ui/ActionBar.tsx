@@ -1,0 +1,415 @@
+import React, { useEffect, useState } from 'react';
+import type { BetActionType, ClientRoomView, RoomConfig } from '../engine/types.js';
+import { Card2D } from './Card2D.js';
+
+interface ActionBarProps {
+  view: ClientRoomView;
+  onToggleReady: () => void;
+  onStartGame: () => void;
+  onNextHand: () => void;
+  onAddBot: () => void;
+  onRemoveLastBot: () => void;
+  onUpdateConfig: (partial: Partial<RoomConfig>) => void;
+  onRebuy: () => void;
+  onExchangeBodyPart: () => void;
+  onOpenRedeem: () => void;
+  onBetAction: (action: BetActionType, raiseTo?: number) => void;
+  onOpenSwapQte: () => void;
+  onOpenBribeQte: () => void;
+  onOpenObjection: () => void;
+}
+
+export const ActionBar: React.FC<ActionBarProps> = ({
+  view,
+  onToggleReady,
+  onStartGame,
+  onNextHand,
+  onAddBot,
+  onRemoveLastBot,
+  onUpdateConfig,
+  onRebuy,
+  onExchangeBodyPart,
+  onOpenRedeem,
+  onBetAction,
+  onOpenSwapQte,
+  onOpenBribeQte,
+  onOpenObjection,
+}) => {
+  const selfSeat = view.seats.find((s) => s?.isSelf) ?? null;
+  const seatedPlayers = view.seats.filter((s) => s !== null);
+  const alivePlayers = seatedPlayers.filter((s) => !s?.dead);
+  const botCount = seatedPlayers.filter((s) => s?.isBot).length;
+  const [showHostSettings, setShowHostSettings] = useState(false);
+
+  const toCall = selfSeat ? Math.max(0, view.currentBet - selfSeat.streetBet) : 0;
+  const minRaiseTo = view.currentBet + view.minRaise;
+  const maxRaiseTo = selfSeat ? selfSeat.streetBet + selfSeat.chips : minRaiseTo;
+  const [raiseVal, setRaiseVal] = useState(minRaiseTo);
+
+  useEffect(() => {
+    setRaiseVal(Math.min(maxRaiseTo, Math.max(minRaiseTo, view.currentBet + view.minRaise)));
+  }, [view.currentBet, view.minRaise, maxRaiseTo, minRaiseTo]);
+
+  const isWaiting = view.street === 'WAITING';
+  const isShowdown = view.street === 'SHOWDOWN';
+  const isGameOver = view.street === 'GAME_OVER';
+  const isHandActive = !isWaiting && !isShowdown && !isGameOver;
+  const isDead = Boolean(selfSeat?.dead);
+  const isBlind = selfSeat?.visionState === 'blind';
+  const isMyTurn = Boolean(selfSeat && !isDead && isHandActive && selfSeat.isTurn && !selfSeat.folded && !selfSeat.allIn);
+
+  const nextEx = selfSeat && !isDead ? (view.selfPrivate?.nextExchangePart ?? null) : null;
+  const redeemCount = selfSeat && !isDead ? (view.selfPrivate?.redeemableParts.length ?? 0) : 0;
+
+  const canCheat = Boolean(
+    view.config.allowCheating &&
+      selfSeat &&
+      !isDead &&
+      isHandActive &&
+      !selfSeat.folded &&
+      selfSeat.holeCards?.length === 2 &&
+      !view.selfPrivate?.cheatedThisStreet
+  );
+
+  const canObject = Boolean(
+    selfSeat &&
+      !isDead &&
+      (isHandActive || isShowdown) &&
+      alivePlayers.length >= 2
+  );
+
+  const handleExchangeClick = () => {
+    if (!nextEx) return;
+    if (nextEx.willCauseBlind) {
+      const ok = window.confirm(
+        `洗切「${nextEx.label}」(+${nextEx.chips} 筹码) 后将双目失明，之后所有牌只能看字幕出牌，确定吗？`
+      );
+      if (!ok) return;
+    }
+    onExchangeBodyPart();
+  };
+
+  if (isGameOver) return null;
+
+  return (
+    <div className="bottom-dock">
+      {isShowdown && view.lastShowdown && !isBlind && (
+        <div className="showdown-banner">
+          <div className="showdown-title">
+            {view.lastShowdown.winners.map((w) => (
+              <span key={w.seatIndex} className="winner-line">
+                #{w.seatIndex + 1} <strong>{w.name}</strong> 赢得 <strong className="gold-text">{w.amount}</strong>（{w.handLabel}）
+              </span>
+            ))}
+          </div>
+          {Object.keys(view.lastShowdown.revealedHands).length > 0 && (
+            <div className="showdown-hands">
+              {Object.entries(view.lastShowdown.revealedHands).map(([seatIdx, data]) => {
+                const seat = view.seats[Number(seatIdx)];
+                if (!seat) return null;
+                return (
+                  <div key={seatIdx} className="showdown-hand-chip">
+                    <span>#{Number(seatIdx) + 1} {seat.name}</span>
+                    <div className="mini-card-pair">
+                      {data.holeCards.map((c) => <Card2D key={c.id} card={c} size="sm" />)}
+                    </div>
+                    <small>{data.handLabel}</small>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {view.selfPrivate?.peekInfo && isHandActive && !isBlind && (
+        <div className="peek-toast">
+          <Card2D card={view.selfPrivate.peekInfo.card} size="sm" />
+          <span>{view.selfPrivate.peekInfo.description}</span>
+        </div>
+      )}
+
+      <div className="action-bar">
+        {isWaiting ? (
+          <div className="dock-row">
+            {!selfSeat ? (
+              <span className="hint-text">正在分配席位烙印并入座…（若满员请等待空位）</span>
+            ) : (
+              <>
+                <span className="brand-seat-pill">烙印 #{selfSeat.seatIndex + 1}</span>
+                <span className="chips-pill">筹码 <strong className="gold-text">{selfSeat.chips}</strong></span>
+                {!isDead && (
+                  <button
+                    className={`btn ${selfSeat.ready ? 'btn-secondary' : 'btn-primary'}`}
+                    onClick={onToggleReady}
+                  >
+                    {selfSeat.ready ? '取消准备' : '准备'}
+                  </button>
+                )}
+                {nextEx && (
+                  <button
+                    className={`btn btn-sm ${nextEx.willCauseBlind ? 'btn-danger' : 'btn-exchange'}`}
+                    onClick={handleExchangeClick}
+                  >
+                    洗切{nextEx.label}换 +{nextEx.chips}
+                  </button>
+                )}
+                {redeemCount > 0 && (
+                  <button className="btn btn-redeem btn-sm" onClick={onOpenRedeem}>
+                    赎回部位 ({redeemCount})
+                  </button>
+                )}
+              </>
+            )}
+
+            {view.isHost && (
+              <div className="host-controls">
+                <label className="waiting-chips-select" title="开局前可随时调整所有玩家初始筹码">
+                  初始筹码
+                  <select
+                    value={String(view.config.startingChips)}
+                    onChange={(e) => onUpdateConfig({ startingChips: Number(e.target.value) })}
+                  >
+                    {[500, 1000, 2000, 5000, 10000].map((v) => (
+                      <option key={v} value={String(v)}>{v}</option>
+                    ))}
+                    {![500, 1000, 2000, 5000, 10000].includes(view.config.startingChips) && (
+                      <option value={String(view.config.startingChips)}>
+                        {view.config.startingChips}
+                      </option>
+                    )}
+                  </select>
+                </label>
+                <button className="btn btn-add-ai btn-sm" onClick={onAddBot} disabled={seatedPlayers.length >= 10}>
+                  + 添加 AI
+                </button>
+                {botCount > 0 && (
+                  <button className="btn btn-ghost btn-sm" onClick={onRemoveLastBot}>
+                    - 移除 AI
+                  </button>
+                )}
+                <button
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => setShowHostSettings((v) => !v)}
+                >
+                  设置
+                </button>
+                <button className="btn btn-gold" onClick={onStartGame}>
+                  开始对局 ({seatedPlayers.length}人)
+                </button>
+              </div>
+            )}
+          </div>
+        ) : isShowdown ? (
+          <div className="dock-row">
+            {selfSeat && isDead && <span className="dead-badge">你已输光阵亡</span>}
+            {selfSeat && !isDead && selfSeat.chips === 0 && (
+              <button className="btn btn-secondary" onClick={onRebuy}>
+                补充筹码
+              </button>
+            )}
+            {nextEx && (
+              <button
+                className={`btn btn-sm ${nextEx.willCauseBlind ? 'btn-danger' : 'btn-exchange'}`}
+                onClick={handleExchangeClick}
+              >
+                洗切{nextEx.label}换 +{nextEx.chips}
+              </button>
+            )}
+            {redeemCount > 0 && (
+              <button className="btn btn-redeem btn-sm" onClick={onOpenRedeem}>
+                赎回部位 ({redeemCount})
+              </button>
+            )}
+            {view.isHost && (
+              <>
+                <button className="btn btn-add-ai btn-sm" onClick={onAddBot} disabled={seatedPlayers.length >= 10}>
+                  + 添加 AI
+                </button>
+                {botCount > 0 && (
+                  <button className="btn btn-ghost btn-sm" onClick={onRemoveLastBot}>
+                    - 移除 AI
+                  </button>
+                )}
+              </>
+            )}
+            {canObject && (
+              <button className="btn btn-danger" onClick={onOpenObjection}>
+                异议！指认出千
+              </button>
+            )}
+            {view.isHost ? (
+              <button className="btn btn-gold btn-lg" onClick={onNextHand}>
+                开启下一手
+              </button>
+            ) : (
+              <span className="hint-text">等待房主开启下一手...</span>
+            )}
+          </div>
+        ) : (
+          <div className="dock-row dock-active">
+            <div className="dock-left-group">
+              {selfSeat && (
+                <>
+                  <div className="chips-pill">筹码 <strong className="gold-text">{selfSeat.chips}</strong></div>
+                  {!isBlind && !isDead && selfSeat.holeCards && selfSeat.holeCards.length > 0 && !selfSeat.folded && (
+                    <div className="self-cards-2d">
+                      {selfSeat.holeCards.map((c) => <Card2D key={c.id} card={c} size="sm" />)}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+
+            <div className="dock-center-group">
+              {isMyTurn ? (
+                <>
+                  <button className="btn btn-ghost" onClick={() => onBetAction('FOLD')}>
+                    弃牌
+                  </button>
+                  {toCall === 0 ? (
+                    <button className="btn btn-secondary" onClick={() => onBetAction('CHECK')}>
+                      过牌
+                    </button>
+                  ) : (
+                    <button className="btn btn-secondary" onClick={() => onBetAction('CALL')}>
+                      跟注 {Math.min(toCall, selfSeat!.chips)}
+                    </button>
+                  )}
+
+                  {maxRaiseTo > view.currentBet && (
+                    <div className="raise-widget">
+                      <input
+                        type="range"
+                        min={Math.min(minRaiseTo, maxRaiseTo)}
+                        max={maxRaiseTo}
+                        step={Math.max(1, view.config.smallBlind)}
+                        value={raiseVal}
+                        onChange={(e) => setRaiseVal(Number(e.target.value))}
+                      />
+                      <button
+                        className="btn btn-primary"
+                        onClick={() => onBetAction('RAISE', raiseVal)}
+                      >
+                        加注 {raiseVal}
+                      </button>
+                    </div>
+                  )}
+
+                  <button
+                    className="btn btn-gold btn-sm"
+                    onClick={() => onBetAction('ALL_IN')}
+                  >
+                    全下
+                  </button>
+                </>
+              ) : selfSeat ? (
+                <span className="hint-text">
+                  {isDead
+                    ? '你已阵亡 · 观战中'
+                    : selfSeat.folded
+                    ? '已弃牌，可拖动观察'
+                    : selfSeat.allIn
+                    ? '已全下，等待摊牌'
+                    : `等待 #${(view.currentTurnSeatIndex ?? 0) + 1} 号行动`}
+                </span>
+              ) : (
+                <span className="hint-text">观战中</span>
+              )}
+            </div>
+
+            <div className="dock-right-group">
+              {nextEx && (
+                <button
+                  className={`btn btn-sm ${nextEx.willCauseBlind ? 'btn-danger' : 'btn-exchange'}`}
+                  onClick={handleExchangeClick}
+                >
+                  洗切{nextEx.label}换 +{nextEx.chips}
+                </button>
+              )}
+              {redeemCount > 0 && (
+                <button className="btn btn-redeem btn-sm" onClick={onOpenRedeem}>
+                  赎回 ({redeemCount})
+                </button>
+              )}
+              {view.config.allowCheating && selfSeat && !isDead && !selfSeat.folded && (
+                <>
+                  <button
+                    className="btn btn-cheat btn-sm"
+                    disabled={!canCheat}
+                    onClick={onOpenSwapQte}
+                  >
+                    暗中换牌
+                  </button>
+                  <button
+                    className="btn btn-cheat btn-sm"
+                    disabled={!canCheat || selfSeat.chips < Math.min(view.config.bigBlind, Math.max(1, selfSeat.chips))}
+                    onClick={onOpenBribeQte}
+                  >
+                    贿赂荷官
+                  </button>
+                </>
+              )}
+              {selfSeat && !isDead && (
+                <button
+                  className="btn btn-danger"
+                  disabled={!canObject}
+                  onClick={onOpenObjection}
+                >
+                  异议！
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {showHostSettings && view.isHost && isWaiting && (
+          <div className="host-settings-popover">
+            <label>
+              初始筹码
+              <input
+                type="number"
+                min={100}
+                max={100000}
+                step={100}
+                value={view.config.startingChips}
+                onChange={(e) => {
+                  const n = Number(e.target.value);
+                  if (Number.isFinite(n) && n >= 100) {
+                    onUpdateConfig({ startingChips: n });
+                  }
+                }}
+              />
+            </label>
+            <label>
+              小盲 / 大盲
+              <div className="inline-inputs">
+                <input
+                  type="number"
+                  min={1}
+                  defaultValue={view.config.smallBlind}
+                  onBlur={(e) => onUpdateConfig({ smallBlind: Number(e.target.value) })}
+                />
+                <span>/</span>
+                <input
+                  type="number"
+                  min={2}
+                  defaultValue={view.config.bigBlind}
+                  onBlur={(e) => onUpdateConfig({ bigBlind: Number(e.target.value) })}
+                />
+              </div>
+            </label>
+            <label className="check-label">
+              <input
+                type="checkbox"
+                checked={view.config.allowCheating}
+                onChange={(e) => onUpdateConfig({ allowCheating: e.target.checked })}
+              />
+              允许玩家出千 (QTE)
+            </label>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
