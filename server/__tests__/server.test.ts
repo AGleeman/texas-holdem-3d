@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import { createPokerServer } from '../index.mjs';
@@ -67,7 +70,7 @@ describe('WebSocket authoritative poker server', () => {
   });
 
   it('serves /api/health and runs full create -> sit -> ready -> start -> cheat -> twitch -> objection flow', async () => {
-    srv = createPokerServer({ port: 0, host: '127.0.0.1', botDelayMinMs: 20, botDelayMaxMs: 40 });
+    srv = createPokerServer({ port: 0, host: '127.0.0.1', botDelayMinMs: 20, botDelayMaxMs: 40, statsFilePath: null });
     const addr = await srv.listen();
     const port = typeof addr === 'object' && addr ? addr.port : 3001;
 
@@ -140,7 +143,7 @@ describe('WebSocket authoritative poker server', () => {
   });
 
   it('automatically transfers host privileges when the host leaves or disconnects', async () => {
-    srv = createPokerServer({ port: 0, host: '127.0.0.1', botDelayMinMs: 20, botDelayMaxMs: 40 });
+    srv = createPokerServer({ port: 0, host: '127.0.0.1', botDelayMinMs: 20, botDelayMaxMs: 40, statsFilePath: null });
     const addr = await srv.listen();
     const port = typeof addr === 'object' && addr ? addr.port : 3001;
 
@@ -197,6 +200,7 @@ describe('WebSocket authoritative poker server', () => {
       botDelayMaxMs: 40,
       disconnectGraceMs: 140,
       disconnectTurnTimeoutMs: 60,
+      statsFilePath: null,
     });
     const addr = await srv.listen();
     const port = typeof addr === 'object' && addr ? addr.port : 3001;
@@ -263,6 +267,7 @@ describe('WebSocket authoritative poker server', () => {
       botDelayMaxMs: 40,
       disconnectGraceMs: 320,
       disconnectTurnTimeoutMs: 500,
+      statsFilePath: null,
     });
     const addr = await srv.listen();
     const port = typeof addr === 'object' && addr ? addr.port : 3001;
@@ -322,6 +327,84 @@ describe('WebSocket authoritative poker server', () => {
       await c1.close();
       await c2.close();
       if (c2Re) await c2Re.close();
+    }
+  });
+
+  it('persists career history stats and leaderboard keyed by unique player ID', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'holdem-stats-'));
+    const statsFile = path.join(tmpDir, 'player-stats.json');
+    srv = createPokerServer({
+      port: 0,
+      host: '127.0.0.1',
+      botDelayMinMs: 20,
+      botDelayMaxMs: 40,
+      statsFilePath: statsFile,
+    });
+    const addr = await srv.listen();
+    const port = typeof addr === 'object' && addr ? addr.port : 3001;
+
+    const c1 = await openClient(port);
+    const c2 = await openClient(port);
+
+    try {
+      const id1P = c1.waitFor((m) => m.type === 'IDENTITY', 'c1 ID');
+      c1.send({ type: 'CREATE_ROOM', name: 'Alpha', playerToken: 'TX-ALPHA1' });
+      const { roomCode } = await id1P;
+
+      const id2P = c2.waitFor((m) => m.type === 'IDENTITY', 'c2 ID');
+      c2.send({ type: 'JOIN_ROOM', roomCode, name: 'Beta', playerToken: 'TX-BETA02' });
+      await id2P;
+
+      c1.send({ type: 'SIT_DOWN', seatIndex: 0 });
+      c2.send({ type: 'SIT_DOWN', seatIndex: 1 });
+      await c1.waitFor(
+        (m) => m.type === 'ROOM_STATE' && Boolean(m.view.seats[0] && m.view.seats[1]),
+        'both seated'
+      );
+
+      c1.send({ type: 'START_GAME', force: true });
+      const pre = await c1.waitFor(
+        (m) => m.type === 'ROOM_STATE' && m.view.street === 'PREFLOP',
+        'hand started'
+      );
+
+      // Alpha wash-cuts a body part
+      c1.send({ type: 'EXCHANGE_BODY_PART' });
+      await c1.waitFor(
+        (m) => m.type === 'ROOM_STATE' && (m.view.seats[0]?.exchangedChips ?? 0) > 0,
+        'wash-cut recorded'
+      );
+
+      // First actor folds to end hand quickly
+      const foldSocket = pre.view.currentTurnSeatIndex === 0 ? c1 : c2;
+      foldSocket.send({ type: 'BET_ACTION', action: 'FOLD' });
+      await c1.waitFor(
+        (m) => m.type === 'ROOM_STATE' && m.view.street === 'SHOWDOWN',
+        'hand settled'
+      );
+
+      // Alpha leaves room -> session recorded
+      const leftP = c1.waitFor((m) => m.type === 'LEFT_ROOM', 'c1 LEFT_ROOM');
+      c1.send({ type: 'LEAVE_ROOM' });
+      await leftP;
+
+      const alphaRes = await fetch(`http://127.0.0.1:${port}/api/stats/TX-ALPHA1`);
+      expect(alphaRes.ok).toBe(true);
+      const alphaJson = await alphaRes.json();
+      expect(alphaJson.stats.playerId).toBe('TX-ALPHA1');
+      expect(alphaJson.stats.handsPlayed).toBe(1);
+      expect(alphaJson.stats.partsCut).toBe(1);
+      expect(alphaJson.stats.sessionsPlayed).toBe(1);
+      expect(alphaJson.stats.recentSessions).toHaveLength(1);
+
+      const boardRes = await fetch(`http://127.0.0.1:${port}/api/leaderboard`);
+      const boardJson = await boardRes.json();
+      expect(boardJson.players.length).toBeGreaterThanOrEqual(2);
+      expect(fs.existsSync(statsFile)).toBe(true);
+    } finally {
+      await c1.close();
+      await c2.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 });

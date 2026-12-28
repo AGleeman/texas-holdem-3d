@@ -6,6 +6,8 @@ import {
   HOLD_POSE_LABELS,
   computeBribeZoneWidth,
   createFullBodyParts,
+  getBodyPartChipValue,
+  getBodyPartRedeemCost,
   getCheatTwitchProfile,
   getHoldPose,
   getNextBodyPart,
@@ -554,8 +556,20 @@ export function startNextHand(
   if (isHandInProgress(state)) {
     return { ok: false, error: '本手尚未结束' };
   }
+  // AI bots automatically wash-cut a body part to stay in the game when busted
+  for (const p of getOccupiedSeats(state)) {
+    if (p.isBot && !p.dead && p.chips <= 0 && getNextBodyPart(p.bodyParts) !== null) {
+      exchangeBodyPartForChips(state, p.playerId);
+    }
+  }
   const eligible = getOccupiedSeats(state).filter((p) => !p.dead && p.chips > 0);
   if (eligible.length < 2) {
+    const waitingCut = getOccupiedSeats(state).some(
+      (p) => !p.dead && p.chips <= 0 && getNextBodyPart(p.bodyParts) !== null
+    );
+    if (waitingCut) {
+      return { ok: false, error: '有玩家筹码归零，请先洗切身体部位换取本金后再开启下一手' };
+    }
     processBustDeaths(state);
     return { ok: false, error: '存活玩家不足 2 人' };
   }
@@ -922,29 +936,45 @@ function processBustDeaths(state: RoomState): void {
   for (const p of occupied) {
     if (!p.dead && p.chips <= 0) {
       p.chips = 0;
-      p.dead = true;
-      p.folded = true;
-      p.activeSwapSession = null;
-      p.activeBribeSession = null;
-      p.bribeOffer = null;
-      p.lastActionLabel = '输光阵亡';
-      appendLog(state, `${seatLabel(p.seatIndex)} ${p.name} 输光了所有筹码，已阵亡！`, now);
+      const canCutMore = getNextBodyPart(p.bodyParts) !== null;
+      if (canCutMore) {
+        p.lastActionLabel = '待洗切续命';
+        appendLog(
+          state,
+          `${seatLabel(p.seatIndex)} ${p.name} 筹码归零，可洗切身体部位换取本金继续游戏！`,
+          now
+        );
+      } else {
+        p.dead = true;
+        p.folded = true;
+        p.activeSwapSession = null;
+        p.activeBribeSession = null;
+        p.bribeOffer = null;
+        p.lastActionLabel = '无部位可换·阵亡';
+        appendLog(
+          state,
+          `${seatLabel(p.seatIndex)} ${p.name} 筹码归零且已无部位可换，彻底阵亡！`,
+          now
+        );
+      }
     }
   }
 
-  const alive = occupied.filter((p) => !p.dead && p.chips > 0);
+  const canContinue = (p: SeatPlayer) =>
+    !p.dead && (p.chips > 0 || getNextBodyPart(p.bodyParts) !== null);
+  const alive = occupied.filter(canContinue);
   const humans = occupied.filter((p) => !p.isBot);
-  const aliveHumans = humans.filter((p) => !p.dead && p.chips > 0);
+  const aliveHumans = humans.filter(canContinue);
 
   if (alive.length < 2 || (humans.length > 0 && aliveHumans.length === 0)) {
     state.street = 'GAME_OVER';
     state.currentTurnSeatIndex = null;
     if (humans.length > 0 && aliveHumans.length === 0) {
-      state.gameOverReason = '你已输光所有筹码阵亡，游戏结束';
+      state.gameOverReason = '所有筹码与身体部位均已耗尽，游戏结束';
     } else if (alive.length === 1) {
       state.gameOverReason = `${seatLabel(alive[0].seatIndex)} ${alive[0].name} 成为最后幸存者，赢得整场胜利！`;
     } else {
-      state.gameOverReason = '所有玩家均已输光阵亡，游戏结束';
+      state.gameOverReason = '所有玩家均已耗尽筹码与部位，游戏结束';
     }
     appendLog(state, state.gameOverReason, now);
   }
@@ -1518,7 +1548,7 @@ export function exchangeBodyPartForChips(
     return { ok: false, error: '没有可兑换的身体部位了' };
   }
 
-  const gainedChips = BODY_PART_CHIP_VALUES[lostPart];
+  const gainedChips = getBodyPartChipValue(lostPart, state.config.startingChips);
   player.bodyParts = nextParts;
   player.chips += gainedChips;
   player.exchangedChips += gainedChips;
@@ -1569,7 +1599,7 @@ export function redeemBodyPart(
     return { ok: false, error: `「${BODY_PART_LABELS[part]}」完好，无需赎回` };
   }
 
-  const cost = BODY_PART_REDEEM_COSTS[part];
+  const cost = getBodyPartRedeemCost(part, state.config.startingChips);
   if (player.chips <= cost) {
     return {
       ok: false,
@@ -1579,7 +1609,10 @@ export function redeemBodyPart(
 
   player.chips -= cost;
   player.bodyParts[part] = true;
-  player.exchangedChips = Math.max(0, player.exchangedChips - BODY_PART_CHIP_VALUES[part]);
+  player.exchangedChips = Math.max(
+    0,
+    player.exchangedChips - getBodyPartChipValue(part, state.config.startingChips)
+  );
   const now = Date.now();
   appendLog(
     state,
@@ -1784,11 +1817,11 @@ export function buildClientView(state: RoomState, viewerPlayerId: string): Clien
           ? {
               part: nextPart,
               label: BODY_PART_LABELS[nextPart],
-              chips: BODY_PART_CHIP_VALUES[nextPart],
+              chips: getBodyPartChipValue(nextPart, state.config.startingChips),
               willCauseBlind: nextPart === 'leftEye',
             }
           : null,
-        redeemableParts: getRedeemableParts(s.bodyParts),
+        redeemableParts: getRedeemableParts(s.bodyParts, state.config.startingChips),
       };
     }
 

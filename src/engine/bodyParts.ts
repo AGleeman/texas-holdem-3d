@@ -27,6 +27,8 @@ export const BODY_PART_LABELS: Record<BodyPartKey, string> = {
   leftEye: '左眼',
 };
 
+export const BASE_STARTING_CHIPS = 1000;
+
 export const BODY_PART_CHIP_VALUES: Record<BodyPartKey, number> = {
   rightHand: 300,
   leftHand: 400,
@@ -46,6 +48,23 @@ export const BODY_PART_REDEEM_COSTS: Record<BodyPartKey, number> = {
   rightEye: 1500,
   leftEye: 2500,
 };
+
+export function getBodyPartChipValue(
+  part: BodyPartKey,
+  startingChips: number = BASE_STARTING_CHIPS
+): number {
+  const scale = Math.max(100, startingChips) / BASE_STARTING_CHIPS;
+  return Math.max(1, Math.round(BODY_PART_CHIP_VALUES[part] * scale));
+}
+
+export function getBodyPartRedeemCost(
+  part: BodyPartKey,
+  startingChips: number = BASE_STARTING_CHIPS
+): number {
+  const scale = Math.max(100, startingChips) / BASE_STARTING_CHIPS;
+  const chipVal = getBodyPartChipValue(part, startingChips);
+  return Math.max(chipVal + 1, Math.round(BODY_PART_REDEEM_COSTS[part] * scale));
+}
 
 export const BODY_PART_EFFECT_LABELS: Record<BodyPartKey, string> = {
   rightHand: '消除微小抖动 · 恢复右手持牌',
@@ -136,14 +155,17 @@ export function getNextRedeemPart(parts: BodyParts): BodyPartKey | null {
   return null;
 }
 
-export function getRedeemableParts(parts: BodyParts): RedeemablePartInfo[] {
+export function getRedeemableParts(
+  parts: BodyParts,
+  startingChips: number = BASE_STARTING_CHIPS
+): RedeemablePartInfo[] {
   const out: RedeemablePartInfo[] = [];
   for (const key of BODY_PART_SEQUENCE) {
     if (!parts[key]) {
       out.push({
         part: key,
         label: BODY_PART_LABELS[key],
-        cost: BODY_PART_REDEEM_COSTS[key],
+        cost: getBodyPartRedeemCost(key, startingChips),
         effectText: BODY_PART_EFFECT_LABELS[key],
       });
     }

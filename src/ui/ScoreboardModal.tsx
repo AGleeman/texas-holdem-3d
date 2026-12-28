@@ -71,10 +71,13 @@ export const ScoreboardModal: React.FC<ScoreboardModalProps> = ({ view, onKickSe
                   <tr key={p.seatIndex} className={p.isSelf ? 'row-self' : p.dead ? 'row-dead' : ''}>
                     <td className="col-num">#{p.seatIndex + 1}</td>
                     <td className="col-name">
-                      {p.name}
-                      {p.playerId === view.hostPlayerId && <span className="host-tag">房主</span>}
-                      {p.isSelf && <span className="self-tag">我</span>}
-                      {p.isBot && <span className="bot-tag">AI</span>}
+                      <div>
+                        {p.name}
+                        {p.playerId === view.hostPlayerId && <span className="host-tag">房主</span>}
+                        {p.isSelf && <span className="self-tag">我</span>}
+                        {p.isBot && <span className="bot-tag">AI</span>}
+                      </div>
+                      {!p.isBot && <code className="player-id-mini">{p.playerId}</code>}
                     </td>
                     <td>
                       {!p.isBot && !p.connected ? (

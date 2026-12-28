@@ -10,6 +10,7 @@ interface PlayerStatusStripProps {
   onCopyInvite: () => void;
   onResetYaw: () => void;
   onOpenScoreboard: () => void;
+  onOpenHistory: () => void;
   onOpenRules: () => void;
   onLeaveRoom: () => void;
 }
@@ -31,6 +32,7 @@ export const PlayerStatusStrip: React.FC<PlayerStatusStripProps> = ({
   onCopyInvite,
   onResetYaw,
   onOpenScoreboard,
+  onOpenHistory,
   onOpenRules,
   onLeaveRoom,
 }) => {
@@ -111,6 +113,9 @@ export const PlayerStatusStrip: React.FC<PlayerStatusStripProps> = ({
 
         <button className="btn btn-secondary btn-xs" onClick={onOpenScoreboard}>
           计分榜
+        </button>
+        <button className="btn btn-ghost btn-xs" onClick={onOpenHistory}>
+          战绩
         </button>
         {view.isHost && offlineCount > 0 && (
           <button className="btn btn-danger btn-xs" onClick={onOpenScoreboard}>

@@ -3,10 +3,13 @@ import type { PublicRoomSummary } from '../net/wsClient.js';
 
 interface LobbyScreenProps {
   connected: boolean;
+  playerId: string;
   initialName: string;
   initialRoomCode: string;
   rooms: PublicRoomSummary[];
   error: string | null;
+  onChangePlayerId: (id: string) => void;
+  onOpenHistory: () => void;
   onStartLocal: (name: string, startingChips: number) => void;
   onCreateRoom: (name: string, startingChips: number) => void;
   onJoinRoom: (roomCode: string, name: string) => void;
@@ -18,10 +21,13 @@ const CHIP_PRESETS = [500, 1000, 2000, 5000, 10000];
 
 export const LobbyScreen: React.FC<LobbyScreenProps> = ({
   connected,
+  playerId,
   initialName,
   initialRoomCode,
   rooms,
   error,
+  onChangePlayerId,
+  onOpenHistory,
   onStartLocal,
   onCreateRoom,
   onJoinRoom,
@@ -31,6 +37,8 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
   const [name, setName] = useState(initialName || '火柴人玩家');
   const [chipsText, setChipsText] = useState('1000');
   const [roomCode, setRoomCode] = useState(initialRoomCode);
+  const [editingId, setEditingId] = useState(false);
+  const [idDraft, setIdDraft] = useState(playerId);
 
   const validName = name.trim() || '火柴人玩家';
   const parsedChips = Math.floor(Number(chipsText));
@@ -53,9 +61,58 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
           <span className={`conn-pill ${connected ? 'conn-ok' : 'conn-wait'}`}>
             {connected ? '多人服务器已连接' : '正在连接多人服务器…（离线时可先单人练习）'}
           </span>
-          <button className="btn btn-ghost btn-sm" onClick={onOpenRules}>
-            玩法说明
-          </button>
+          <div style={{ display: 'flex', gap: 6 }}>
+            <button className="btn btn-secondary btn-sm" onClick={onOpenHistory}>
+              历史战绩
+            </button>
+            <button className="btn btn-ghost btn-sm" onClick={onOpenRules}>
+              玩法说明
+            </button>
+          </div>
+        </div>
+
+        <div className="lobby-id-strip">
+          {!editingId ? (
+            <>
+              <span className="lobby-id-label">专属 ID</span>
+              <code className="player-id-code">{playerId}</code>
+              <button
+                type="button"
+                className="btn btn-ghost btn-xs"
+                onClick={() => {
+                  setIdDraft(playerId);
+                  setEditingId(true);
+                }}
+              >
+                更换/找回
+              </button>
+            </>
+          ) : (
+            <form
+              className="lobby-id-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                onChangePlayerId(idDraft);
+                setEditingId(false);
+              }}
+            >
+              <input
+                type="text"
+                maxLength={24}
+                value={idDraft}
+                onChange={(e) => setIdDraft(e.target.value.toUpperCase())}
+                placeholder="如 TX-XXXXXX"
+              />
+              <button type="submit" className="btn btn-primary btn-xs">保存</button>
+              <button
+                type="button"
+                className="btn btn-ghost btn-xs"
+                onClick={() => setEditingId(false)}
+              >
+                取消
+              </button>
+            </form>
+          )}
         </div>
 
         {error && <div className="lobby-error">{error}</div>}

@@ -37,6 +37,7 @@ import {
   updateConfig,
 } from './dist-engine/pokerEngine.js';
 import { decideBotAction, maybeBotCheatOrObject } from './dist-engine/botAi.js';
+import { createStatsStore } from './statsStore.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -103,6 +104,11 @@ export function createPokerServer(options = {}) {
   const roomCleanupDelayMs = options.roomCleanupDelayMs ?? 10 * 60 * 1000;
   const disconnectGraceMs = options.disconnectGraceMs ?? 30000;
   const disconnectTurnTimeoutMs = options.disconnectTurnTimeoutMs ?? 5000;
+  const statsFilePath =
+    options.statsFilePath !== undefined
+      ? options.statsFilePath
+      : path.resolve(__dirname, 'data/player-stats.json');
+  const statsStore = createStatsStore(statsFilePath);
 
   /**
    * @type {Map<string, {
@@ -139,9 +145,29 @@ export function createPokerServer(options = {}) {
     return out;
   }
 
+  function recordHandIfSettled(room) {
+    const st = room.state;
+    if (
+      st.handNumber > (room.lastRecordedHand || 0) &&
+      (st.street === 'SHOWDOWN' || st.street === 'GAME_OVER') &&
+      st.lastShowdown
+    ) {
+      room.lastRecordedHand = st.handNumber;
+      statsStore.recordHandResult(st);
+    }
+  }
+
+  function recordSeatSessionBeforeExit(room, playerId) {
+    const seat = findPlayerSeat(room.state, playerId);
+    if (seat && !seat.isBot) {
+      statsStore.recordSessionEnd(playerId, seat, room.state.roomCode, room.state.handNumber);
+    }
+  }
+
   function broadcastRoomState(roomCode) {
     const room = rooms.get(roomCode);
     if (!room) return;
+    recordHandIfSettled(room);
     for (const [playerId, ws] of room.clients.entries()) {
       if (ws.readyState === WebSocket.OPEN) {
         safeSend(ws, {
@@ -342,6 +368,8 @@ export function createPokerServer(options = {}) {
     }
     if (permanentLeave) {
       clearDisconnectTimer(room, playerId);
+      recordHandIfSettled(room);
+      recordSeatSessionBeforeExit(room, playerId);
       leaveRoom(room.state, playerId);
       broadcastRoomState(roomCode);
       scheduleBotTurnIfNeeded(roomCode);
@@ -356,6 +384,8 @@ export function createPokerServer(options = {}) {
         if (!cur) return;
         cur.disconnectTimers.delete(playerId);
         if (cur.clients.has(playerId)) return;
+        recordHandIfSettled(cur);
+        recordSeatSessionBeforeExit(cur, playerId);
         leaveRoom(cur.state, playerId);
         broadcastRoomState(roomCode);
         scheduleBotTurnIfNeeded(roomCode);
@@ -402,6 +432,7 @@ export function createPokerServer(options = {}) {
       meta.playerId = token;
       const roomCode = generateRoomCode(rooms);
       const state = createRoomState(roomCode, token, String(msg.name || '玩家'), msg.config || undefined);
+      statsStore.ensurePlayer(token, String(msg.name || '玩家'));
       rooms.set(roomCode, {
         state,
         clients: new Map([[token, ws]]),
@@ -409,6 +440,7 @@ export function createPokerServer(options = {}) {
         turnTimeoutTimer: null,
         disconnectTimers: new Map(),
         cleanupTimer: null,
+        lastRecordedHand: 0,
       });
       meta.roomCode = roomCode;
       safeSend(ws, { type: 'IDENTITY', playerId: token, roomCode });
@@ -442,6 +474,7 @@ export function createPokerServer(options = {}) {
       clearDisconnectTimer(room, token);
       meta.roomCode = code;
       joinRoom(room.state, token, String(msg.name || '玩家'));
+      statsStore.ensurePlayer(token, String(msg.name || '玩家'));
       safeSend(ws, { type: 'IDENTITY', playerId: token, roomCode: code });
       broadcastRoomState(code);
       scheduleBotTurnIfNeeded(code);
@@ -488,6 +521,16 @@ export function createPokerServer(options = {}) {
         res = removeBot(state, pid, Number(msg.seatIndex));
         break;
       case 'KICK_PLAYER': {
+        const targetSeatObj = state.seats[Number(msg.seatIndex)];
+        const willKickHuman =
+          pid === state.hostPlayerId &&
+          targetSeatObj &&
+          !targetSeatObj.isBot &&
+          targetSeatObj.playerId !== pid;
+        if (willKickHuman) {
+          recordHandIfSettled(room);
+          recordSeatSessionBeforeExit(room, targetSeatObj.playerId);
+        }
         res = kickPlayer(state, pid, Number(msg.seatIndex));
         if (res.ok && res.data && !res.data.isBot) {
           const targetId = res.data.kickedPlayerId;
@@ -516,13 +559,23 @@ export function createPokerServer(options = {}) {
         res = startNextHand(state, pid);
         break;
       case 'RESET_GAME':
+        recordHandIfSettled(room);
+        room.lastRecordedHand = 0;
         res = resetGame(state, pid);
         break;
       case 'EXCHANGE_BODY_PART':
         res = exchangeBodyPartForChips(state, pid);
+        if (res.ok) {
+          const seat = findPlayerSeat(state, pid);
+          statsStore.recordPartCut(pid, seat?.name);
+        }
         break;
       case 'REDEEM_BODY_PART':
         res = redeemBodyPart(state, pid, msg.part || undefined);
+        if (res.ok) {
+          const seat = findPlayerSeat(state, pid);
+          statsStore.recordPartRedeem(pid, seat?.name);
+        }
         break;
       case 'BET_ACTION':
         res = handleBetAction(state, pid, msg.action, msg.raiseTo);
@@ -554,9 +607,14 @@ export function createPokerServer(options = {}) {
       case 'CHEAT_BRIBE_SPECIFY':
         res = specifyBribeDeal(state, pid, String(msg.cardId || ''));
         break;
-      case 'CALL_OBJECTION':
+      case 'CALL_OBJECTION': {
+        const targetSeat = state.seats[Number(msg.targetSeatIndex)];
         res = callObjection(state, pid, Number(msg.targetSeatIndex));
+        if (res.ok && res.data) {
+          statsStore.recordObjection(res.data, pid, targetSeat?.playerId);
+        }
         break;
+      }
       default:
         sendError(ws, `未知消息类型: ${type}`);
         return;
@@ -594,6 +652,19 @@ export function createPokerServer(options = {}) {
     if (pathname === '/api/rooms') {
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ ok: true, rooms: listPublicRooms() }));
+      return;
+    }
+
+    if (pathname === '/api/leaderboard') {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: true, players: statsStore.getLeaderboard(30) }));
+      return;
+    }
+
+    if (pathname.startsWith('/api/stats/')) {
+      const targetId = pathname.slice('/api/stats/'.length).trim();
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: true, stats: statsStore.getPlayerStats(targetId) }));
       return;
     }
 

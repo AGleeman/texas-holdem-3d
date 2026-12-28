@@ -47,6 +47,31 @@ const ACTIVE_ROOM_TTL_MS = 15 * 60 * 1000;
 const RECONNECT_DELAYS_MS = [800, 1500, 2500, 3500];
 const PING_INTERVAL_MS = 15000;
 const PONG_TIMEOUT_MS = 10000;
+const ID_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+function generateReadablePlayerId(): string {
+  let code = '';
+  for (let i = 0; i < 6; i++) {
+    code += ID_CHARS[Math.floor(Math.random() * ID_CHARS.length)];
+  }
+  return `TX-${code}`;
+}
+
+export function setPlayerToken(rawId: string): string | null {
+  const clean = String(rawId || '').trim().toUpperCase();
+  if (!/^[A-Z0-9-]{4,24}$/.test(clean)) return null;
+  try {
+    localStorage.setItem(TOKEN_KEY, clean);
+  } catch {
+    // ignore storage errors
+  }
+  try {
+    sessionStorage.setItem(TOKEN_KEY, clean);
+  } catch {
+    // ignore storage errors
+  }
+  return clean;
+}
 
 interface SavedRoomRef {
   roomCode: string;
@@ -93,14 +118,30 @@ function clearSavedRoom(): void {
 
 export function getOrCreatePlayerToken(): string {
   try {
-    const existing = sessionStorage.getItem(TOKEN_KEY);
-    if (existing) return existing;
-    const token = `p-${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`;
-    sessionStorage.setItem(TOKEN_KEY, token);
-    return token;
+    const persistent = localStorage.getItem(TOKEN_KEY);
+    if (persistent && persistent.trim()) {
+      return persistent.trim().toUpperCase();
+    }
   } catch {
-    return `p-${Math.random().toString(36).slice(2, 10)}`;
+    // ignore storage errors
   }
+  try {
+    const legacy = sessionStorage.getItem(TOKEN_KEY);
+    if (legacy && legacy.trim()) {
+      const clean = legacy.trim().toUpperCase();
+      try {
+        localStorage.setItem(TOKEN_KEY, clean);
+      } catch {
+        // ignore
+      }
+      return clean;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  const token = generateReadablePlayerId();
+  setPlayerToken(token);
+  return token;
 }
 
 export function loadSavedName(): string {

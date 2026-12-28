@@ -248,15 +248,19 @@ export const ActionBar: React.FC<ActionBarProps> = ({
           </div>
         ) : isShowdown ? (
           <div className="dock-row">
-            {selfSeat && isDead && <span className="dead-badge">你已输光阵亡</span>}
-            {selfSeat && !isDead && selfSeat.chips === 0 && (
-              <button className="btn btn-secondary" onClick={onRebuy}>
-                补充筹码
-              </button>
+            {selfSeat && isDead && <span className="dead-badge">已无部位可换 · 阵亡</span>}
+            {selfSeat && !isDead && selfSeat.chips === 0 && nextEx && (
+              <span className="bust-cut-hint">筹码归零！请洗切部位换本金</span>
             )}
             {nextEx && (
               <button
-                className={`btn btn-sm ${nextEx.willCauseBlind ? 'btn-danger' : 'btn-exchange'}`}
+                className={`btn btn-sm ${
+                  selfSeat && selfSeat.chips === 0
+                    ? 'btn-danger'
+                    : nextEx.willCauseBlind
+                    ? 'btn-danger'
+                    : 'btn-exchange'
+                }`}
                 onClick={handleExchangeClick}
               >
                 洗切{nextEx.label}换 +{nextEx.chips}

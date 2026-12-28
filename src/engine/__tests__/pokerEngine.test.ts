@@ -6,6 +6,8 @@ import {
   computeBribeZoneWidth,
   countMissingParts,
   createFullBodyParts,
+  getBodyPartChipValue,
+  getBodyPartRedeemCost,
   getCheatTwitchProfile,
   getHoldPose,
   getIdleTwitchProfile,
@@ -148,9 +150,12 @@ describe('bodyParts progression, part-driven QTE, wash-cut, and selective redemp
     expect(dAfterRedeem.jitterPx).toBe(8);
   });
 
-  it('supports selective redemption at higher cost than wash-cut and keeps netProfit exact', () => {
+  it('supports selective redemption scaled proportionally by startingChips and keeps netProfit exact', () => {
     for (const k of BODY_PART_SEQUENCE) {
       expect(BODY_PART_REDEEM_COSTS[k]).toBeGreaterThan(BODY_PART_CHIP_VALUES[k]);
+      expect(getBodyPartChipValue(k, 500)).toBe(Math.round(BODY_PART_CHIP_VALUES[k] * 0.5));
+      expect(getBodyPartChipValue(k, 2000)).toBe(BODY_PART_CHIP_VALUES[k] * 2);
+      expect(getBodyPartRedeemCost(k, 5000)).toBe(BODY_PART_REDEEM_COSTS[k] * 5);
     }
 
     const st = createRoomState('REDM', 'p1', 'Tester', { startingChips: 2000 });
@@ -159,23 +164,25 @@ describe('bodyParts progression, part-driven QTE, wash-cut, and selective redemp
     expect(st.config.bigBlind).toBe(40);
     expect(st.seats[0]!.chips).toBe(2000);
 
-    // Wash-cut rightHand, leftHand, rightFoot, leftFoot
+    // Wash-cut rightHand, leftHand, rightFoot, leftFoot (2x scaled values)
     for (let i = 0; i < 4; i++) {
       expect(exchangeBodyPartForChips(st, 'p1').ok).toBe(true);
     }
     const chipsBeforeRedeem = st.seats[0]!.chips;
     expect(buildClientView(st, 'p1').selfPrivate?.redeemableParts.length).toBe(4);
 
-    // Selectively redeem leftFoot (NOT rightFoot/leftHand)
+    // Selectively redeem leftFoot (2x scaled cost)
+    const scaledLeftFootCost = getBodyPartRedeemCost('leftFoot', 2000);
+    const scaledRightFootCost = getBodyPartRedeemCost('rightFoot', 2000);
     const red = redeemBodyPart(st, 'p1', 'leftFoot');
     expect(red.ok).toBe(true);
     expect(st.seats[0]!.bodyParts.leftFoot).toBe(true);
     expect(st.seats[0]!.bodyParts.rightFoot).toBe(false);
-    expect(st.seats[0]!.chips).toBe(chipsBeforeRedeem - BODY_PART_REDEEM_COSTS.leftFoot);
+    expect(st.seats[0]!.chips).toBe(chipsBeforeRedeem - scaledLeftFootCost);
     expect(buildClientView(st, 'p1').selfPrivate?.qteDifficulty.rotateDeg).toBe(0);
 
     // Block redeeming if chips <= cost
-    st.seats[0]!.chips = BODY_PART_REDEEM_COSTS.rightFoot;
+    st.seats[0]!.chips = scaledRightFootCost;
     expect(redeemBodyPart(st, 'p1', 'rightFoot').ok).toBe(false);
   });
 
@@ -515,5 +522,51 @@ describe('pokerEngine lifecycle, dealing-only bribe, objection, and beheading', 
     expect(st.street).toBe('SHOWDOWN');
     expect(st.deadPotContribution).toBe(0);
     expect(st.seats[0]!.chips + st.seats[2]!.chips).toBe(totalBefore - p2ChipsLeft);
+  });
+
+  it('keeps showdown visible on all-in bust so player can wash-cut limbs to continue, ending only when parts are exhausted', () => {
+    const st = createRoomState('BUST', 'p1', 'Host', { startingChips: 1000 });
+    joinRoom(st, 'p2', 'Guest');
+    sitDown(st, 'p1', 0);
+    sitDown(st, 'p2', 1);
+    toggleReady(st, 'p1', true);
+    toggleReady(st, 'p2', true);
+    expect(startGame(st, 'p1', () => 0.35).ok).toBe(true);
+
+    const firstId = st.seats[st.currentTurnSeatIndex!]!.playerId;
+    const secondId = firstId === 'p1' ? 'p2' : 'p1';
+    handleBetAction(st, firstId, 'ALL_IN');
+    handleBetAction(st, secondId, 'CALL');
+
+    // Loser has 0 chips but still has all 7 body parts -> MUST stay in SHOWDOWN, NOT GAME_OVER
+    expect(st.street).toBe('SHOWDOWN');
+    expect(st.lastShowdown).not.toBeNull();
+    expect(Object.keys(st.lastShowdown!.revealedHands)).toHaveLength(2);
+    const loser = st.seats.find((s) => s && s.chips === 0)!;
+    expect(loser).toBeTruthy();
+    expect(loser.dead).toBe(false);
+
+    // Cannot start next hand until loser wash-cuts a body part
+    expect(startNextHand(st, 'p1').ok).toBe(false);
+    expect(exchangeBodyPartForChips(st, loser.playerId).ok).toBe(true);
+    expect(loser.chips).toBe(getBodyPartChipValue('rightHand', 1000));
+    expect(startNextHand(st, 'p1', () => 0.6).ok).toBe(true);
+    expect(st.street).toBe('PREFLOP');
+
+    // Exhaust all remaining body parts on loser, go all-in again -> if busted with 0 parts, GAME_OVER
+    for (const k of BODY_PART_SEQUENCE) {
+      st.seats[loser.seatIndex]!.bodyParts[k] = false;
+    }
+    const f2 = st.seats[st.currentTurnSeatIndex!]!.playerId;
+    const s2 = f2 === 'p1' ? 'p2' : 'p1';
+    st.seats[loser.seatIndex]!.chips = 200;
+    handleBetAction(st, f2, 'ALL_IN');
+    handleBetAction(st, s2, 'CALL');
+    if (st.seats[loser.seatIndex]!.chips === 0) {
+      expect(st.seats[loser.seatIndex]!.dead).toBe(true);
+      expect(st.street).toBe('GAME_OVER');
+    } else {
+      expect(st.street).toBe('SHOWDOWN');
+    }
   });
 });

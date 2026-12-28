@@ -7,6 +7,7 @@ import {
   getOrCreatePlayerToken,
   loadSavedName,
   saveName,
+  setPlayerToken,
   type GameTransport,
   type PublicRoomSummary,
   type ServerMessage,
@@ -22,8 +23,10 @@ import { PenaltyBanner } from './ui/PenaltyBanner.js';
 import { ScoreboardModal } from './ui/ScoreboardModal.js';
 import { RedeemModal } from './ui/RedeemModal.js';
 import { RulesModal } from './ui/RulesModal.js';
+import { HistoryModal } from './ui/HistoryModal.js';
 import { DevilIntroOverlay, type IntroPhase } from './ui/DevilIntroOverlay.js';
 import { DevilExitOverlay, type DevilExitData } from './ui/DevilExitOverlay.js';
+import { Card2D } from './ui/Card2D.js';
 
 type PendingRoomEntry =
   | { mode: 'local'; name: string; startingChips: number }
@@ -58,6 +61,8 @@ export function App() {
   const [yawDeg, setYawDeg] = useState(0);
   const [showRules, setShowRules] = useState(false);
   const [showScoreboard, setShowScoreboard] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
+  const [playerId, setPlayerId] = useState(() => getOrCreatePlayerToken());
   const [showRedeemModal, setShowRedeemModal] = useState(false);
   const [showSwapModal, setShowSwapModal] = useState(false);
   const [showBribeModal, setShowBribeModal] = useState(false);
@@ -295,6 +300,29 @@ export function App() {
     }
   }, [view?.street]);
 
+  const handleCopyId = useCallback(
+    (id: string) => {
+      navigator.clipboard?.writeText(id).then(
+        () => showToast(`已复制专属 ID：${id}`),
+        () => showToast(`专属 ID：${id}`)
+      );
+    },
+    [showToast]
+  );
+
+  const handleChangePlayerId = useCallback(
+    (rawId: string) => {
+      const next = setPlayerToken(rawId);
+      if (!next) {
+        showToast('ID 格式无效（需 4–24 位字母、数字或短横线）');
+        return;
+      }
+      setPlayerId(next);
+      showToast(`已切换专属 ID 为 ${next}`);
+    },
+    [showToast]
+  );
+
   const executeRoomEntry = useCallback((entry: PendingRoomEntry) => {
     if (entry.mode === 'local') {
       setIsLocal(true);
@@ -303,7 +331,7 @@ export function App() {
       localClientRef.current?.send({
         type: 'CREATE_ROOM',
         name: entry.name,
-        playerToken: 'local-player',
+        playerToken: getOrCreatePlayerToken(),
         config: { startingChips: entry.startingChips },
       });
     } else if (entry.mode === 'create') {
@@ -428,10 +456,13 @@ export function App() {
       {!view ? (
         <LobbyScreen
           connected={connected}
+          playerId={playerId}
           initialName={loadSavedName()}
           initialRoomCode={initialRoomFromUrl}
           rooms={rooms}
           error={lobbyError}
+          onChangePlayerId={handleChangePlayerId}
+          onOpenHistory={() => setShowHistory(true)}
           onStartLocal={handleStartLocal}
           onCreateRoom={handleCreateRoom}
           onJoinRoom={handleJoinRoom}
@@ -531,6 +562,7 @@ export function App() {
             onCopyInvite={handleCopyInvite}
             onResetYaw={() => sceneRef.current?.resetCameraYaw()}
             onOpenScoreboard={() => setShowScoreboard(true)}
+            onOpenHistory={() => setShowHistory(true)}
             onOpenRules={() => setShowRules(true)}
             onLeaveRoom={handleRequestLeaveRoom}
           />
@@ -621,6 +653,31 @@ export function App() {
                     : '对局结束'}
                 </h1>
                 <p className="gameover-reason">{view.gameOverReason || '对局已结束'}</p>
+                {view.lastShowdown && Object.keys(view.lastShowdown.revealedHands).length > 0 && (
+                  <div className="showdown-hands" style={{ marginBottom: 14 }}>
+                    {Object.entries(view.lastShowdown.revealedHands).map(([seatIdx, data]) => {
+                      const numericIdx = Number(seatIdx);
+                      const seat = view.seats[numericIdx];
+                      if (!seat) return null;
+                      const winner = view.lastShowdown!.winners.find((w) => w.seatIndex === numericIdx);
+                      return (
+                        <div
+                          key={seatIdx}
+                          className={`showdown-hand-chip ${winner ? 'is-winner' : ''}`}
+                        >
+                          <span className="showdown-player-name">
+                            #{numericIdx + 1} {seat.name}
+                            {winner && <span className="showdown-win-pill">赢 +{winner.amount}</span>}
+                          </span>
+                          <div className="mini-card-pair">
+                            {data.holeCards.map((c) => <Card2D key={c.id} card={c} size="sm" />)}
+                          </div>
+                          <small className="showdown-hand-label">{data.handLabel}</small>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
                 {selfSeat && (
                   <div className="gameover-chips">
                     最终筹码：<strong className="gold-text">{selfSeat.chips}</strong>
@@ -763,6 +820,15 @@ export function App() {
       )}
 
       {showRules && <RulesModal onClose={() => setShowRules(false)} />}
+
+      {showHistory && (
+        <HistoryModal
+          selfPlayerId={playerId}
+          connected={connected}
+          onClose={() => setShowHistory(false)}
+          onCopyId={handleCopyId}
+        />
+      )}
 
       {introPhase !== null && (
         <DevilIntroOverlay
