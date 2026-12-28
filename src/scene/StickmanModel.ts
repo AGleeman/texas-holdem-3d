@@ -103,6 +103,9 @@ export class StickmanRig {
   private postCheatGrace = 0;
   private baseRightLegX = 0;
   private baseLeftLegX = 0;
+  private baseBodyX = 0;
+  private betPushRemaining = 0;
+  private betPushDuration = 0.42;
   private nodRemaining = 0;
   private flyingPieces: FlyingPiece[] = [];
   private baseAccentMat: THREE.MeshStandardMaterial;
@@ -375,6 +378,12 @@ export class StickmanRig {
     this.nodRemaining = 0.75;
   }
 
+  public triggerBetPush(durationSec = 0.42): void {
+    if (this.dead) return;
+    this.betPushDuration = Math.max(0.2, durationSec);
+    this.betPushRemaining = this.betPushDuration;
+  }
+
   public playPopOffAnimation(partKey: BodyPartKey | 'head'): void {
     const startPos = new THREE.Vector3(0, 1.1, 0);
     if (partKey === 'head') startPos.set(0, 1.42, 0);
@@ -413,7 +422,8 @@ export class StickmanRig {
     if (this.dead) {
       this.chairGroup.rotation.x = THREE.MathUtils.lerp(this.chairGroup.rotation.x, -0.1, dt * 5);
       this.chairGroup.rotation.z = THREE.MathUtils.lerp(this.chairGroup.rotation.z, 0, dt * 6);
-      this.bodyPivot.rotation.x = THREE.MathUtils.lerp(this.bodyPivot.rotation.x, -1.1, dt * 4);
+      this.baseBodyX = THREE.MathUtils.lerp(this.baseBodyX, -1.1, dt * 4);
+      this.bodyPivot.rotation.x = this.baseBodyX;
       this.bodyPivot.rotation.z = THREE.MathUtils.lerp(this.bodyPivot.rotation.z, 0.22, dt * 4);
       this.bodyPivot.position.x = 0;
       this.headGroup.rotation.z = 0.18;
@@ -425,6 +435,7 @@ export class StickmanRig {
       this.twitchSource = 'none';
       this.twitchRemaining = 0;
       this.postCheatGrace = 0;
+      this.betPushRemaining = 0;
     } else {
       // Base breathing & posture
       const breathe = Math.sin(elapsed * 2.1 + this.phaseOffset) * 0.02;
@@ -433,7 +444,7 @@ export class StickmanRig {
         // Lean chair backward slightly like tipping a stool to see dealer
         const rock = Math.sin(elapsed * 1.6 + this.phaseOffset) * 0.035;
         this.chairGroup.rotation.x = THREE.MathUtils.lerp(this.chairGroup.rotation.x, -0.34 + rock, dt * 6);
-        this.bodyPivot.rotation.x = THREE.MathUtils.lerp(this.bodyPivot.rotation.x, 0.08, dt * 6);
+        this.baseBodyX = THREE.MathUtils.lerp(this.baseBodyX, 0.08, dt * 6);
         // Raise active leg clearly above the tabletop edge so others see foot-held cards
         this.baseRightLegX = THREE.MathUtils.lerp(
           this.baseRightLegX,
@@ -447,13 +458,13 @@ export class StickmanRig {
         );
       } else if (this.currentPose === 'mouth') {
         this.chairGroup.rotation.x = THREE.MathUtils.lerp(this.chairGroup.rotation.x, 0.04, dt * 6);
-        this.bodyPivot.rotation.x = THREE.MathUtils.lerp(this.bodyPivot.rotation.x, 0.28, dt * 6);
+        this.baseBodyX = THREE.MathUtils.lerp(this.baseBodyX, 0.28, dt * 6);
         this.baseRightLegX = THREE.MathUtils.lerp(this.baseRightLegX, 0, dt * 7);
         this.baseLeftLegX = THREE.MathUtils.lerp(this.baseLeftLegX, 0, dt * 7);
       } else {
         this.chairGroup.rotation.x = THREE.MathUtils.lerp(this.chairGroup.rotation.x, 0, dt * 6);
-        this.bodyPivot.rotation.x = THREE.MathUtils.lerp(
-          this.bodyPivot.rotation.x,
+        this.baseBodyX = THREE.MathUtils.lerp(
+          this.baseBodyX,
           this.folded ? -0.06 : 0.04 + breathe,
           dt * 6
         );
@@ -465,6 +476,7 @@ export class StickmanRig {
       this.headGroup.position.y = 0.88 + (this.isTurn ? Math.sin(elapsed * 5) * 0.015 : breathe * 0.5);
 
       // Keep torso/head/chair steady; localize cheating twitch ONLY to the active card-holding part
+      this.bodyPivot.rotation.x = this.baseBodyX;
       this.bodyPivot.rotation.z = 0;
       this.bodyPivot.position.x = 0;
       this.headGroup.rotation.z = 0;
@@ -543,6 +555,24 @@ export class StickmanRig {
       } else {
         this.twitchSource = 'none';
         this.postCheatGrace = Math.max(0, this.postCheatGrace - dt);
+      }
+
+      // Forward push motion when placing a bet / call / raise / all-in
+      if (this.betPushRemaining > 0) {
+        this.betPushRemaining = Math.max(0, this.betPushRemaining - dt);
+        const push = Math.sin((1 - this.betPushRemaining / this.betPushDuration) * Math.PI);
+        this.bodyPivot.rotation.x += push * 0.16;
+        if (this.currentPose === 'right_hand') {
+          this.rightArmPivot.rotation.x -= push * 0.55;
+        } else if (this.currentPose === 'left_hand') {
+          this.leftArmPivot.rotation.x -= push * 0.55;
+        } else if (this.currentPose === 'right_foot') {
+          this.rightLegPivot.rotation.x -= push * 0.35;
+        } else if (this.currentPose === 'left_foot') {
+          this.leftLegPivot.rotation.x -= push * 0.35;
+        } else {
+          this.bodyPivot.rotation.x += push * 0.12;
+        }
       }
 
       // Dealer subtle nod on successful bribe

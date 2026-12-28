@@ -53,7 +53,7 @@ export const CheatSwapQteModal: React.FC<CheatSwapQteModalProps> = ({
       lastTsRef.current = ts;
 
       if (!lockedRef.current) {
-        const speed = 0.42 * d.speedMultiplier;
+        const speed = 0.82 * d.speedMultiplier;
         let next = cursorRef.current + dirRef.current * speed * dt;
         if (next >= 0.99) {
           next = 0.99;
@@ -91,23 +91,12 @@ export const CheatSwapQteModal: React.FC<CheatSwapQteModalProps> = ({
     const n = session.candidates.length;
     const pos = cursorRef.current;
     const idx = Math.max(0, Math.min(n - 1, Math.floor(pos * n)));
-    const localPos = pos * n - idx;
-    const halfSweet = session.difficulty.sweetSpotRatio / 2;
-    const exactHit = Math.abs(localPos - 0.5) <= halfSweet;
-
-    let finalIdx = idx;
-    if (exactHit) {
-      setFeedback(`精准手切！换入 ${formatCard(session.candidates[finalIdx])}`);
-    } else {
-      const slipDir = localPos < 0.5 ? -1 : 1;
-      finalIdx = n > 1 ? (idx + slipDir + n) % n : 0;
-      setFeedback(`手滑切偏！换成了旁边的 ${formatCard(session.candidates[finalIdx])}`);
-    }
+    setFeedback(`手切命中！换入 ${formatCard(session.candidates[idx])}`);
 
     window.setTimeout(() => {
-      // No "miss = nothing swapped" punishment: always swap into either target or adjacent card
-      onResolveSwap(session.sessionId, true, finalIdx);
-    }, 520);
+      // No blind zone and no slipping to adjacent cards: pointer always cuts the exact card under it
+      onResolveSwap(session.sessionId, true, idx);
+    }, 460);
   }, [session, onResolveSwap]);
 
   useEffect(() => {
@@ -122,6 +111,10 @@ export const CheatSwapQteModal: React.FC<CheatSwapQteModalProps> = ({
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
   }, [session, handleCut]);
+
+  const activeIdx = session
+    ? Math.max(0, Math.min(session.candidates.length - 1, Math.floor(cursorNorm * session.candidates.length)))
+    : -1;
 
   return (
     <div className="modal-backdrop">
@@ -141,7 +134,6 @@ export const CheatSwapQteModal: React.FC<CheatSwapQteModalProps> = ({
             <div className="qte-diff-badges">
               <span>缺损部位：{difficulty.missingCount}/7</span>
               <span>速度：{difficulty.speedMultiplier.toFixed(2)}×</span>
-              <span>绿区：{Math.round(difficulty.sweetSpotRatio * 100)}%</span>
               {difficulty.jitterPx > 0 && <span className="warn-badge">抖动 {difficulty.jitterPx}px</span>}
               {difficulty.swayPx > 0 && <span className="warn-badge">晃动 {difficulty.swayPx}px</span>}
               {difficulty.rotateDeg > 0 && <span className="warn-badge">旋转 {difficulty.rotateDeg}°</span>}
@@ -171,27 +163,18 @@ export const CheatSwapQteModal: React.FC<CheatSwapQteModalProps> = ({
             }}
           >
             <p className="qte-desc">
-              切中<strong>绿色中心区</strong>换入该牌；切偏到两侧<strong>橙色区</strong>会手滑换成相邻的牌（不会空切）。
-              电脑按 <code>空格键</code>，手机<strong>轻触任意位置</strong>手切！
+              无盲区高速手切：指针停在哪张牌上就换入哪张牌！电脑按 <code>空格键</code>，手机<strong>轻触任意位置</strong>手切。
             </p>
 
             <div className="swap-track-outer" style={wobbleStyle}>
               <div className="swap-track-cards">
-                {session.candidates.map((card, idx) => {
-                  const sweetWidthPct = session.difficulty.sweetSpotRatio * 100;
-                  return (
-                    <div key={card.id} className="swap-slot">
-                      <Card2D card={card} size="sm" />
-                      <div className="swap-slot-bar">
-                        <div
-                          className="swap-slot-sweet"
-                          style={{ width: `${sweetWidthPct}%`, left: `${(100 - sweetWidthPct) / 2}%` }}
-                        />
-                      </div>
-                      <span className="swap-slot-idx">#{idx + 1}</span>
-                    </div>
-                  );
-                })}
+                {session.candidates.map((card, idx) => (
+                  <div key={card.id} className={`swap-slot ${idx === activeIdx ? 'is-active' : ''}`}>
+                    <Card2D card={card} size="sm" />
+                    <div className="swap-slot-bar" />
+                    <span className="swap-slot-idx">#{idx + 1}</span>
+                  </div>
+                ))}
               </div>
 
               <div
@@ -201,7 +184,7 @@ export const CheatSwapQteModal: React.FC<CheatSwapQteModalProps> = ({
             </div>
 
             {feedback && (
-              <div className={`qte-feedback ${feedback.includes('精准') ? 'fb-ok' : 'fb-slip'}`}>
+              <div className="qte-feedback fb-ok">
                 {feedback}
               </div>
             )}

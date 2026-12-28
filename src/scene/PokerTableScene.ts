@@ -20,6 +20,21 @@ const SEAT_RX = 4.35;
 const SEAT_RZ = 2.75;
 const TABLE_TOP_Y = 0.88;
 
+const POT_CENTER = new THREE.Vector3(0, TABLE_TOP_Y + 0.05, 0.62);
+const CHIP_COLOR_HEX = [0xef4444, 0x3b82f6, 0xf59e0b, 0x10b981, 0xa855f7];
+
+interface FlyingChip {
+  mesh: THREE.Mesh;
+  start: THREE.Vector3;
+  end: THREE.Vector3;
+  arcHeight: number;
+  elapsed: number;
+  delay: number;
+  duration: number;
+  spinSpeed: number;
+  onArrive?: () => void;
+}
+
 interface SeatNode {
   index: number;
   position: THREE.Vector3;
@@ -28,9 +43,26 @@ interface SeatNode {
   cushionMesh: THREE.Mesh;
   ringMesh: THREE.Mesh;
   dealerDiscAnchor: THREE.Vector3;
+  betAnchor: THREE.Vector3;
+  seatRimAnchor: THREE.Vector3;
+  betChipGroup: THREE.Group;
+  betBadgeSprite: THREE.Sprite;
+  actionBubbleSprite: THREE.Sprite;
   nameSprite: THREE.Sprite;
+  showdownCardGroup: THREE.Group;
+  showdownCardPivots: [THREE.Group, THREE.Group];
+  showdownFaceMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial];
+  showdownLabelSprite: THREE.Sprite;
+  showdownFlipElapsed: number;
+  showdownFlipDelay: number;
+  showdownFlipActive: boolean;
   stickman: StickmanRig;
   lastPlateKey: string;
+  lastStreetBet: number;
+  lastBetBadgeKey: string;
+  lastActionKey: string;
+  bubbleRemaining: number;
+  betBounceRemaining: number;
   idleTwitchCooldown: number;
 }
 
@@ -51,7 +83,18 @@ export class PokerTableScene {
   private memeWalls: { group: THREE.Group; dispose: () => void } | null = null;
   private communityMeshes: THREE.Mesh[] = [];
   private potChipGroup = new THREE.Group();
+  private potBadgeSprite: THREE.Sprite;
   private dealerButtonMesh: THREE.Mesh;
+  private chipGeo = new THREE.CylinderGeometry(0.115, 0.115, 0.032, 18);
+  private chipRingGeo = new THREE.TorusGeometry(0.088, 0.012, 6, 18);
+  private chipMaterials: THREE.MeshStandardMaterial[] = [];
+  private chipWhiteMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.35 });
+  private showdownCardGeo = new THREE.PlaneGeometry(0.4, 0.56);
+  private showdownBackMat = new THREE.MeshStandardMaterial({
+    map: getCardBackTexture(),
+    roughness: 0.45,
+  });
+  private flyingChips: FlyingChip[] = [];
 
   // First-person held rig attached to camera
   private fpRig = new THREE.Group();
@@ -76,6 +119,9 @@ export class PokerTableScene {
   private clock = new THREE.Clock();
   private disposed = false;
   private lastPotRendered = -1;
+  private lastSyncedHand = -1;
+  private lastSyncedStreet = '';
+  private hasInitialSync = false;
   private walkInProgress = 1;
   private walkInDuration = 1.4;
   private walkInStartPos = new THREE.Vector3(0, 2.25, 8.0);
@@ -142,9 +188,27 @@ export class PokerTableScene {
     this.dealerButtonMesh.visible = false;
     this.scene.add(this.dealerButtonMesh);
 
+    this.chipMaterials = CHIP_COLOR_HEX.map(
+      (hex) => new THREE.MeshStandardMaterial({ color: hex, roughness: 0.32, metalness: 0.08 })
+    );
+
     this.buildSeats();
     this.buildCommunityCards();
     this.scene.add(this.potChipGroup);
+
+    const potBadgeTex = createNameplateTexture(
+      [{ text: '底池 0', color: '#fef08a', font: 'bold 34px "Microsoft YaHei", sans-serif' }],
+      'rgba(15, 23, 42, 0.88)',
+      '#f59e0b'
+    );
+    this.potBadgeSprite = new THREE.Sprite(
+      new THREE.SpriteMaterial({ map: potBadgeTex, transparent: true, depthTest: false })
+    );
+    this.potBadgeSprite.scale.set(0.95, 0.31, 1);
+    this.potBadgeSprite.position.set(0, TABLE_TOP_Y + 0.44, 0.62);
+    this.potBadgeSprite.renderOrder = 10;
+    this.potBadgeSprite.visible = false;
+    this.scene.add(this.potBadgeSprite);
 
     this.bindEvents();
     this.animate();
@@ -306,12 +370,105 @@ export class PokerTableScene {
       nameSprite.userData.seatIndex = i;
       hitGroup.add(nameSprite);
 
-      // Dealer button position slightly inside the table edge
+      // Dealer button position offset slightly so it doesn't overlap the bet chip stack
       const btnAnchor = new THREE.Vector3(
-        Math.cos(angle) * (TABLE_RX * 0.68),
+        Math.cos(angle + 0.15) * (TABLE_RX * 0.68),
         TABLE_TOP_Y + 0.025,
-        Math.sin(angle) * (TABLE_RZ * 0.68)
+        Math.sin(angle + 0.15) * (TABLE_RZ * 0.68)
       );
+
+      // Per-seat table betting chip stack & launch rim
+      const betAnchor = new THREE.Vector3(
+        Math.cos(angle) * (TABLE_RX * 0.66),
+        TABLE_TOP_Y + 0.016,
+        Math.sin(angle) * (TABLE_RZ * 0.66)
+      );
+      const seatRimAnchor = new THREE.Vector3(
+        Math.cos(angle) * (TABLE_RX * 0.96),
+        TABLE_TOP_Y + 0.06,
+        Math.sin(angle) * (TABLE_RZ * 0.96)
+      );
+      const betChipGroup = new THREE.Group();
+      betChipGroup.position.copy(betAnchor);
+      this.scene.add(betChipGroup);
+
+      const betBadgeTex = createNameplateTexture(
+        [{ text: '下注 0', color: '#fef08a', font: 'bold 34px "Microsoft YaHei", sans-serif' }],
+        'rgba(120, 53, 15, 0.92)',
+        '#fbbf24'
+      );
+      const betBadgeSprite = new THREE.Sprite(
+        new THREE.SpriteMaterial({ map: betBadgeTex, transparent: true, depthTest: false })
+      );
+      betBadgeSprite.scale.set(0.84, 0.28, 1);
+      betBadgeSprite.position.set(betAnchor.x, TABLE_TOP_Y + 0.36, betAnchor.z);
+      betBadgeSprite.renderOrder = 11;
+      betBadgeSprite.visible = false;
+      this.scene.add(betBadgeSprite);
+
+      const bubbleTex = createNameplateTexture(
+        [{ text: '过牌', color: '#e0f2fe', font: 'bold 38px "Microsoft YaHei", sans-serif' }],
+        'rgba(12, 74, 110, 0.94)',
+        '#38bdf8'
+      );
+      const actionBubbleSprite = new THREE.Sprite(
+        new THREE.SpriteMaterial({ map: bubbleTex, transparent: true, depthTest: false, opacity: 1 })
+      );
+      actionBubbleSprite.scale.set(1.18, 0.38, 1);
+      actionBubbleSprite.position.set(
+        (pos.x + betAnchor.x) * 0.5,
+        TABLE_TOP_Y + 0.72,
+        (pos.z + betAnchor.z) * 0.5
+      );
+      actionBubbleSprite.renderOrder = 12;
+      actionBubbleSprite.visible = false;
+      this.scene.add(actionBubbleSprite);
+
+      // 3D showdown flip-reveal card pair directly in front of each player
+      const showdownAnchor = new THREE.Vector3(
+        Math.cos(angle) * (TABLE_RX * 0.72),
+        TABLE_TOP_Y + 0.03,
+        Math.sin(angle) * (TABLE_RZ * 0.72)
+      );
+      const showdownCardGroup = new THREE.Group();
+      showdownCardGroup.position.copy(showdownAnchor);
+      showdownCardGroup.rotation.y = Math.atan2(-showdownAnchor.x, -showdownAnchor.z);
+      showdownCardGroup.visible = false;
+
+      const showdownFaceMats: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial] = [
+        new THREE.MeshStandardMaterial({ map: getCardBackTexture(), roughness: 0.38 }),
+        new THREE.MeshStandardMaterial({ map: getCardBackTexture(), roughness: 0.38 }),
+      ];
+      const makeRevealPivot = (offsetX: number, faceMat: THREE.MeshStandardMaterial): THREE.Group => {
+        const pivot = new THREE.Group();
+        pivot.position.set(offsetX, 0.28, 0);
+        pivot.rotation.x = -0.32;
+        const front = new THREE.Mesh(this.showdownCardGeo, faceMat);
+        front.position.z = 0.004;
+        const back = new THREE.Mesh(this.showdownCardGeo, this.showdownBackMat);
+        back.rotation.y = Math.PI;
+        back.position.z = -0.004;
+        pivot.add(front, back);
+        return pivot;
+      };
+      const p0 = makeRevealPivot(-0.22, showdownFaceMats[0]);
+      const p1 = makeRevealPivot(0.22, showdownFaceMats[1]);
+      showdownCardGroup.add(p0, p1);
+      this.scene.add(showdownCardGroup);
+
+      const sdLabelTex = createNameplateTexture(
+        [{ text: '摊牌', color: '#fef08a', font: 'bold 34px "Microsoft YaHei", sans-serif' }],
+        'rgba(15, 23, 42, 0.92)',
+        '#38bdf8'
+      );
+      const showdownLabelSprite = new THREE.Sprite(
+        new THREE.SpriteMaterial({ map: sdLabelTex, transparent: true, depthTest: false })
+      );
+      showdownLabelSprite.scale.set(1.24, 0.34, 1);
+      showdownLabelSprite.position.set(showdownAnchor.x, TABLE_TOP_Y + 0.72, showdownAnchor.z);
+      showdownLabelSprite.renderOrder = 13;
+      showdownLabelSprite.visible = false;
+      this.scene.add(showdownLabelSprite);
 
       this.scene.add(hitGroup);
       this.seatNodes.push({
@@ -322,9 +479,26 @@ export class PokerTableScene {
         cushionMesh: cushion,
         ringMesh: ring,
         dealerDiscAnchor: btnAnchor,
+        betAnchor,
+        seatRimAnchor,
+        betChipGroup,
+        betBadgeSprite,
+        actionBubbleSprite,
         nameSprite,
+        showdownCardGroup,
+        showdownCardPivots: [p0, p1],
+        showdownFaceMats,
+        showdownLabelSprite,
+        showdownFlipElapsed: 0,
+        showdownFlipDelay: 0,
+        showdownFlipActive: false,
         stickman,
         lastPlateKey: '',
+        lastStreetBet: 0,
+        lastBetBadgeKey: '',
+        lastActionKey: '',
+        bubbleRemaining: 0,
+        betBounceRemaining: 0,
         idleTwitchCooldown: 4 + Math.random() * 8,
       });
     }
@@ -347,32 +521,164 @@ export class PokerTableScene {
     }
   }
 
+  private makeChipMesh(colorIdx: number): THREE.Mesh {
+    const mat = this.chipMaterials[Math.abs(colorIdx) % this.chipMaterials.length];
+    const chip = new THREE.Mesh(this.chipGeo, mat);
+    chip.castShadow = true;
+    const ring = new THREE.Mesh(this.chipRingGeo, this.chipWhiteMat);
+    ring.rotation.x = Math.PI / 2;
+    ring.position.y = 0.017;
+    chip.add(ring);
+    return chip;
+  }
+
+  private spawnChipFlight(
+    start: THREE.Vector3,
+    end: THREE.Vector3,
+    count: number,
+    arcHeight: number,
+    duration: number,
+    onArrive?: () => void
+  ): void {
+    const safeCount = Math.max(1, Math.min(8, count));
+    for (let i = 0; i < safeCount; i++) {
+      const mesh = this.makeChipMesh(i);
+      const jitterX = (Math.random() - 0.5) * 0.09;
+      const jitterZ = (Math.random() - 0.5) * 0.09;
+      const s = start.clone();
+      const e = end.clone();
+      s.x += jitterX * 0.5;
+      s.z += jitterZ * 0.5;
+      e.x += jitterX;
+      e.z += jitterZ;
+      e.y += i * 0.018;
+      mesh.position.copy(s);
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this.flyingChips.push({
+        mesh,
+        start: s,
+        end: e,
+        arcHeight,
+        elapsed: 0,
+        delay: i * 0.055,
+        duration,
+        spinSpeed: 8 + Math.random() * 5,
+        onArrive: i === safeCount - 1 ? onArrive : undefined,
+      });
+    }
+  }
+
+  private updateSeatBetStack(node: SeatNode, amount: number, isAllIn: boolean): void {
+    while (node.betChipGroup.children.length > 0) {
+      node.betChipGroup.children.pop();
+    }
+    if (amount <= 0) {
+      node.betBadgeSprite.visible = false;
+      node.lastBetBadgeKey = '';
+      return;
+    }
+
+    const bb = Math.max(1, this.currentView?.config.bigBlind ?? 20);
+    const chipCount = Math.min(12, Math.max(1, Math.ceil(amount / bb)));
+    for (let i = 0; i < chipCount; i++) {
+      const stack = Math.floor(i / 6);
+      const layer = i % 6;
+      const chip = this.makeChipMesh(i + stack);
+      chip.position.set(stack === 0 ? 0 : 0.24, layer * 0.034, stack === 0 ? 0 : -0.06);
+      node.betChipGroup.add(chip);
+    }
+
+    const label = isAllIn ? `全下 ${amount}` : `下注 ${amount}`;
+    const key = `${label}|${isAllIn}`;
+    if (node.lastBetBadgeKey !== key) {
+      node.lastBetBadgeKey = key;
+      const old = node.betBadgeSprite.material.map;
+      node.betBadgeSprite.material.map = createNameplateTexture(
+        [{ text: label, color: isAllIn ? '#fee2e2' : '#fef08a', font: 'bold 34px "Microsoft YaHei", sans-serif' }],
+        isAllIn ? 'rgba(153, 27, 27, 0.94)' : 'rgba(120, 53, 15, 0.92)',
+        isAllIn ? '#f87171' : '#fbbf24'
+      );
+      node.betBadgeSprite.material.needsUpdate = true;
+      old?.dispose();
+    }
+    node.betBadgeSprite.position.set(
+      node.betAnchor.x,
+      TABLE_TOP_Y + 0.24 + Math.min(6, chipCount) * 0.034,
+      node.betAnchor.z
+    );
+    node.betBadgeSprite.visible = true;
+  }
+
+  private showActionBubble(node: SeatNode, text: string, bg: string, border: string, fg: string): void {
+    const old = node.actionBubbleSprite.material.map;
+    node.actionBubbleSprite.material.map = createNameplateTexture(
+      [{ text, color: fg, font: 'bold 36px "Microsoft YaHei", sans-serif' }],
+      bg,
+      border
+    );
+    node.actionBubbleSprite.material.needsUpdate = true;
+    old?.dispose();
+    node.actionBubbleSprite.position.set(
+      (node.position.x + node.betAnchor.x) * 0.5,
+      TABLE_TOP_Y + 0.72,
+      (node.position.z + node.betAnchor.z) * 0.5
+    );
+    node.actionBubbleSprite.material.opacity = 1;
+    node.actionBubbleSprite.visible = true;
+    node.bubbleRemaining = 2.0;
+  }
+
+  private getBubbleStyle(label: string): { bg: string; border: string; fg: string } {
+    if (label.includes('全下')) {
+      return { bg: 'rgba(153, 27, 27, 0.95)', border: '#fbbf24', fg: '#fef08a' };
+    }
+    if (label.includes('加注')) {
+      return { bg: 'rgba(154, 52, 18, 0.95)', border: '#fb923c', fg: '#ffedd5' };
+    }
+    if (label.includes('跟注') || label.includes('盲')) {
+      return { bg: 'rgba(6, 95, 70, 0.94)', border: '#34d399', fg: '#d1fae5' };
+    }
+    if (label.includes('过牌')) {
+      return { bg: 'rgba(12, 74, 110, 0.94)', border: '#38bdf8', fg: '#e0f2fe' };
+    }
+    if (label.includes('弃牌')) {
+      return { bg: 'rgba(51, 65, 85, 0.92)', border: '#94a3b8', fg: '#fca5a5' };
+    }
+    return { bg: 'rgba(30, 41, 59, 0.92)', border: '#fbbf24', fg: '#fef3c7' };
+  }
+
   private updatePotChips(pot: number): void {
     if (pot === this.lastPotRendered) return;
     this.lastPotRendered = pot;
 
     while (this.potChipGroup.children.length > 0) {
-      const child = this.potChipGroup.children.pop()!;
-      if (child instanceof THREE.Mesh) {
-        child.geometry.dispose();
-        if (child.material instanceof THREE.Material) child.material.dispose();
-      }
+      this.potChipGroup.children.pop();
     }
 
-    if (pot <= 0) return;
+    if (pot <= 0) {
+      this.potBadgeSprite.visible = false;
+      return;
+    }
     const chipCount = Math.min(28, Math.max(2, Math.ceil(pot / 60)));
-    const colors = [0xef4444, 0x3b82f6, 0xf59e0b, 0x10b981, 0xf8fafc];
     for (let i = 0; i < chipCount; i++) {
       const stackIdx = i % 4;
       const layer = Math.floor(i / 4);
-      const chip = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.11, 0.11, 0.032, 16),
-        new THREE.MeshStandardMaterial({ color: colors[(stackIdx + layer) % colors.length], roughness: 0.35 })
-      );
+      const chip = this.makeChipMesh(stackIdx + layer);
       chip.position.set((stackIdx - 1.5) * 0.25, TABLE_TOP_Y + 0.018 + layer * 0.034, 0.62);
-      chip.castShadow = true;
       this.potChipGroup.add(chip);
     }
+
+    const old = this.potBadgeSprite.material.map;
+    this.potBadgeSprite.material.map = createNameplateTexture(
+      [{ text: `底池 ${pot}`, color: '#fef08a', font: 'bold 34px "Microsoft YaHei", sans-serif' }],
+      'rgba(15, 23, 42, 0.9)',
+      '#f59e0b'
+    );
+    this.potBadgeSprite.material.needsUpdate = true;
+    old?.dispose();
+    this.potBadgeSprite.position.set(0, TABLE_TOP_Y + 0.28 + Math.min(7, Math.ceil(chipCount / 4)) * 0.034, 0.62);
+    this.potBadgeSprite.visible = true;
   }
 
   private rebuildFpLimb(pose: HoldPose): void {
@@ -435,6 +741,31 @@ export class PokerTableScene {
   }
 
   public syncState(view: ClientRoomView): void {
+    const prevHand = this.lastSyncedHand;
+    const prevStreet = this.lastSyncedStreet;
+    const handChanged = view.handNumber !== prevHand;
+    const streetAdvanced =
+      this.hasInitialSync &&
+      !handChanged &&
+      prevStreet !== '' &&
+      prevStreet !== view.street &&
+      prevStreet !== 'WAITING' &&
+      prevStreet !== 'SHOWDOWN' &&
+      prevStreet !== 'GAME_OVER';
+    const enteringShowdown =
+      this.hasInitialSync &&
+      view.street === 'SHOWDOWN' &&
+      prevStreet !== 'SHOWDOWN' &&
+      Boolean(view.lastShowdown?.winners?.length);
+
+    if (streetAdvanced) {
+      for (const node of this.seatNodes) {
+        if (node.lastStreetBet > 0) {
+          this.spawnChipFlight(node.betAnchor, POT_CENTER, 3, 0.08, 0.46);
+        }
+      }
+    }
+
     this.currentView = view;
     const selfSeat = view.seats.find((s) => s?.isSelf) ?? null;
     const prevSelfSeat = this.selfSeatIndex;
@@ -460,6 +791,71 @@ export class PokerTableScene {
 
     this.updatePotChips(view.pot);
 
+    if (enteringShowdown && view.lastShowdown) {
+      for (const w of view.lastShowdown.winners) {
+        const winNode = this.seatNodes[w.seatIndex];
+        if (winNode) {
+          this.spawnChipFlight(POT_CENTER, winNode.seatRimAnchor, 5, 0.22, 0.62);
+        }
+      }
+    }
+
+    // 3D showdown flip-reveal cards & winner/hand label
+    if (view.street === 'SHOWDOWN' && view.lastShowdown) {
+      const revealed = view.lastShowdown.revealedHands;
+      const winnerMap = new Map(view.lastShowdown.winners.map((w) => [w.seatIndex, w]));
+      let revealOrder = 0;
+      for (const node of this.seatNodes) {
+        const hand = revealed[node.index];
+        const seat = view.seats[node.index];
+        if (!hand || !seat || hand.holeCards.length === 0) {
+          node.showdownCardGroup.visible = false;
+          node.showdownLabelSprite.visible = false;
+          node.showdownFlipActive = false;
+          continue;
+        }
+        const shouldStartFlip = enteringShowdown || !node.showdownCardGroup.visible;
+        for (let c = 0; c < 2; c++) {
+          const card = hand.holeCards[c];
+          if (card) {
+            node.showdownFaceMats[c].map = getCardFaceTexture(card);
+            node.showdownFaceMats[c].needsUpdate = true;
+            node.showdownCardPivots[c].visible = true;
+          } else {
+            node.showdownCardPivots[c].visible = false;
+          }
+        }
+        node.showdownCardGroup.visible = true;
+        if (shouldStartFlip) {
+          node.showdownFlipActive = true;
+          node.showdownFlipDelay = revealOrder * 0.16;
+          node.showdownFlipElapsed = 0;
+          node.showdownCardPivots[0].rotation.y = Math.PI;
+          node.showdownCardPivots[1].rotation.y = Math.PI;
+          node.showdownCardPivots[0].position.y = 0.28;
+          node.showdownCardPivots[1].position.y = 0.28;
+        }
+        const w = winnerMap.get(node.index);
+        const labelText = w ? `赢 +${w.amount} · ${hand.handLabel}` : `#${node.index + 1} · ${hand.handLabel}`;
+        const old = node.showdownLabelSprite.material.map;
+        node.showdownLabelSprite.material.map = createNameplateTexture(
+          [{ text: labelText, color: w ? '#fef08a' : '#e0f2fe', font: 'bold 34px "Microsoft YaHei", sans-serif' }],
+          w ? 'rgba(153, 27, 27, 0.94)' : 'rgba(15, 23, 42, 0.92)',
+          w ? '#fbbf24' : '#38bdf8'
+        );
+        node.showdownLabelSprite.material.needsUpdate = true;
+        old?.dispose();
+        node.showdownLabelSprite.visible = true;
+        revealOrder++;
+      }
+    } else {
+      for (const node of this.seatNodes) {
+        node.showdownCardGroup.visible = false;
+        node.showdownLabelSprite.visible = false;
+        node.showdownFlipActive = false;
+      }
+    }
+
     // Update dealer button disc
     if (view.dealerSeatIndex >= 0 && view.dealerSeatIndex < this.seatNodes.length) {
       this.dealerButtonMesh.visible = true;
@@ -474,6 +870,10 @@ export class PokerTableScene {
       const seat = view.seats[i];
       this.updateSeatNode(node, seat, view.street === 'WAITING');
     }
+
+    this.lastSyncedHand = view.handNumber;
+    this.lastSyncedStreet = view.street;
+    this.hasInitialSync = true;
 
     // Update first-person hole cards & limb (hidden when blind or dead; nudged into visible side for single eye)
     if (
@@ -522,6 +922,9 @@ export class PokerTableScene {
       node.cushionMesh.visible = true;
       node.stickman.root.visible = false;
       node.nameSprite.visible = true;
+      node.lastStreetBet = 0;
+      node.lastActionKey = '';
+      this.updateSeatBetStack(node, 0, false);
       (node.ringMesh.material as THREE.MeshBasicMaterial).color.setHex(
         lockedSeated ? 0x475569 : showHover ? 0xfbbf24 : 0x38bdf8
       );
@@ -562,6 +965,44 @@ export class PokerTableScene {
     // Hide own 3rd-person stickman mesh so camera sits cleanly in first person
     node.stickman.root.visible = !isSelf;
     node.nameSprite.visible = !isSelf;
+
+    // Trigger 3D betting chip toss, push pose, and callout bubble when state advances
+    const handNum = this.currentView?.handNumber ?? 0;
+    const isSameHand = this.hasInitialSync && handNum === this.lastSyncedHand;
+    const actionKey = `${handNum}|${seat.lastActionLabel}|${seat.streetBet}|${seat.folded}|${seat.allIn}`;
+    if (this.hasInitialSync && seat.streetBet > (isSameHand ? node.lastStreetBet : 0) && this.currentView?.street !== 'WAITING') {
+      const delta = seat.streetBet - (isSameHand ? node.lastStreetBet : 0);
+      const bb = Math.max(1, this.currentView?.config.bigBlind ?? 20);
+      const count = seat.allIn ? 6 : Math.min(6, Math.max(2, Math.ceil(delta / bb)));
+      if (!isSelf) node.stickman.triggerBetPush(0.42);
+      this.spawnChipFlight(node.seatRimAnchor, node.betAnchor, count, 0.28, 0.38, () => {
+        node.betBounceRemaining = 0.24;
+      });
+      if (!isSelf) {
+        const bubbleText = seat.lastActionLabel
+          ? seat.lastActionLabel
+          : seat.allIn
+          ? `全下 ${seat.streetBet}`
+          : `下注 ${seat.streetBet}`;
+        const style = this.getBubbleStyle(bubbleText);
+        this.showActionBubble(node, bubbleText, style.bg, style.border, style.fg);
+      }
+    } else if (
+      this.hasInitialSync &&
+      isSameHand &&
+      !isSelf &&
+      seat.lastActionLabel &&
+      actionKey !== node.lastActionKey &&
+      this.currentView?.street !== 'WAITING' &&
+      this.currentView?.street !== 'GAME_OVER'
+    ) {
+      const style = this.getBubbleStyle(seat.lastActionLabel);
+      this.showActionBubble(node, seat.lastActionLabel, style.bg, style.border, style.fg);
+    }
+    node.lastStreetBet = seat.streetBet;
+    node.lastActionKey = actionKey;
+    this.updateSeatBetStack(node, this.currentView?.street === 'WAITING' ? 0 : seat.streetBet, seat.allIn);
+
     node.stickman.applyState(
       seat.bodyParts,
       seat.holdPose,
@@ -925,6 +1366,75 @@ export class PokerTableScene {
         }
         node.stickman.update(dt, elapsed);
       }
+
+      // Per-seat bet chip landing bounce
+      if (node.betBounceRemaining > 0) {
+        node.betBounceRemaining = Math.max(0, node.betBounceRemaining - dt);
+        const p = 1 - node.betBounceRemaining / 0.24;
+        const bounce = 1 + Math.sin(p * Math.PI) * 0.22;
+        node.betChipGroup.scale.set(bounce, 1 + Math.sin(p * Math.PI) * 0.35, bounce);
+      } else {
+        node.betChipGroup.scale.set(1, 1, 1);
+      }
+
+      // Floating action callout bubble rise & fade
+      if (node.bubbleRemaining > 0) {
+        node.bubbleRemaining = Math.max(0, node.bubbleRemaining - dt);
+        const elapsedBubble = 2.0 - node.bubbleRemaining;
+        const baseY = TABLE_TOP_Y + 0.72;
+        node.actionBubbleSprite.position.y = baseY + Math.min(0.28, elapsedBubble * 0.22);
+        const popScale = elapsedBubble < 0.16 ? 0.65 + (elapsedBubble / 0.16) * 0.45 : 1.0;
+        node.actionBubbleSprite.scale.set(1.18 * popScale, 0.38 * popScale, 1);
+        node.actionBubbleSprite.material.opacity =
+          node.bubbleRemaining < 0.45 ? node.bubbleRemaining / 0.45 : 1;
+        if (node.bubbleRemaining === 0) {
+          node.actionBubbleSprite.visible = false;
+        }
+      }
+
+      // 3D showdown 180-degree card flip reveal
+      if (node.showdownFlipActive) {
+        if (node.showdownFlipDelay > 0) {
+          node.showdownFlipDelay -= dt;
+        } else {
+          node.showdownFlipElapsed += dt;
+          const dur = 0.46;
+          const t = Math.min(1, node.showdownFlipElapsed / dur);
+          const ease = 1 - Math.pow(1 - t, 3);
+          const lift = Math.sin(t * Math.PI) * 0.22;
+          const bounce = t > 0.72 ? Math.sin(((t - 0.72) / 0.28) * Math.PI) * 0.045 : 0;
+          for (let c = 0; c < 2; c++) {
+            const p = node.showdownCardPivots[c];
+            p.rotation.y = Math.PI * (1 - ease);
+            p.position.y = 0.28 + lift + bounce;
+          }
+          if (t >= 1) {
+            node.showdownFlipActive = false;
+          }
+        }
+      }
+    }
+
+    // Update flying chip arcs
+    for (let i = this.flyingChips.length - 1; i >= 0; i--) {
+      const fc = this.flyingChips[i];
+      if (fc.delay > 0) {
+        fc.delay -= dt;
+        continue;
+      }
+      fc.elapsed += dt;
+      const t = Math.min(1, fc.elapsed / fc.duration);
+      const ease = 1 - Math.pow(1 - t, 2.2);
+      fc.mesh.visible = true;
+      fc.mesh.position.lerpVectors(fc.start, fc.end, ease);
+      fc.mesh.position.y += Math.sin(t * Math.PI) * fc.arcHeight;
+      fc.mesh.rotation.y += fc.spinSpeed * dt;
+      fc.mesh.rotation.z = Math.sin(t * Math.PI * 2) * 0.22 * (1 - t);
+      if (t >= 1) {
+        this.scene.remove(fc.mesh);
+        if (fc.onArrive) fc.onArrive();
+        this.flyingChips.splice(i, 1);
+      }
     }
 
     this.renderer.render(this.scene, this.camera);
@@ -941,13 +1451,33 @@ export class PokerTableScene {
     window.removeEventListener('keyup', this.onKeyUp);
     window.removeEventListener('resize', this.onResize);
 
+    for (const fc of this.flyingChips) {
+      this.scene.remove(fc.mesh);
+    }
+    this.flyingChips = [];
     this.dealerStickman.dispose();
     this.memeWalls?.dispose();
     for (const n of this.seatNodes) {
       n.stickman.dispose();
       n.nameSprite.material.map?.dispose();
       n.nameSprite.material.dispose();
+      n.betBadgeSprite.material.map?.dispose();
+      n.betBadgeSprite.material.dispose();
+      n.actionBubbleSprite.material.map?.dispose();
+      n.actionBubbleSprite.material.dispose();
+      n.showdownFaceMats[0].dispose();
+      n.showdownFaceMats[1].dispose();
+      n.showdownLabelSprite.material.map?.dispose();
+      n.showdownLabelSprite.material.dispose();
     }
+    this.potBadgeSprite.material.map?.dispose();
+    this.potBadgeSprite.material.dispose();
+    this.chipGeo.dispose();
+    this.chipRingGeo.dispose();
+    this.chipMaterials.forEach((m) => m.dispose());
+    this.chipWhiteMat.dispose();
+    this.showdownCardGeo.dispose();
+    this.showdownBackMat.dispose();
     disposeCardTextures();
     this.renderer.dispose();
     if (dom.parentNode === this.container) {

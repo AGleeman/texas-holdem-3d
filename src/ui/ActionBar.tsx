@@ -121,16 +121,33 @@ export const ActionBar: React.FC<ActionBarProps> = ({
           </div>
           {Object.keys(view.lastShowdown.revealedHands).length > 0 && (
             <div className="showdown-hands">
-              {Object.entries(view.lastShowdown.revealedHands).map(([seatIdx, data]) => {
-                const seat = view.seats[Number(seatIdx)];
+              {Object.entries(view.lastShowdown.revealedHands).map(([seatIdx, data], idx) => {
+                const numericIdx = Number(seatIdx);
+                const seat = view.seats[numericIdx];
                 if (!seat) return null;
+                const winner = view.lastShowdown!.winners.find((w) => w.seatIndex === numericIdx);
                 return (
-                  <div key={seatIdx} className="showdown-hand-chip">
-                    <span>#{Number(seatIdx) + 1} {seat.name}</span>
-                    <div className="mini-card-pair">
-                      {data.holeCards.map((c) => <Card2D key={c.id} card={c} size="sm" />)}
+                  <div
+                    key={seatIdx}
+                    className={`showdown-hand-chip ${winner ? 'is-winner' : ''}`}
+                    style={{ animationDelay: `${idx * 110}ms` }}
+                  >
+                    <span className="showdown-player-name">
+                      #{numericIdx + 1} {seat.name}
+                      {winner && <span className="showdown-win-pill">赢 +{winner.amount}</span>}
+                    </span>
+                    <div className="mini-card-pair showdown-card-reveal">
+                      {data.holeCards.map((c, cIdx) => (
+                        <div
+                          key={c.id}
+                          className="showdown-flip-item"
+                          style={{ animationDelay: `${idx * 110 + cIdx * 90}ms` }}
+                        >
+                          <Card2D card={c} size="md" />
+                        </div>
+                      ))}
                     </div>
-                    <small>{data.handLabel}</small>
+                    <small className="showdown-hand-label">{data.handLabel}</small>
                   </div>
                 );
               })}

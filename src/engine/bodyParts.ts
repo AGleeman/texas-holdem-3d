@@ -73,13 +73,13 @@ export interface BodyPartQteContribution {
  * - Missing both feet (+ both hands) -> jitter (9px) + sway (16px) + rotation (9deg)
  */
 export const BODY_PART_QTE_EFFECTS: Record<BodyPartKey, BodyPartQteContribution> = {
-  rightHand: { jitterPx: 1.5, swayPx: 0, rotateDeg: 0, speedDelta: 0.08, sweetSpotDelta: 0.04 },
-  leftHand: { jitterPx: 2.5, swayPx: 7, rotateDeg: 0, speedDelta: 0.1, sweetSpotDelta: 0.05 },
-  rightFoot: { jitterPx: 4, swayPx: 8, rotateDeg: 0, speedDelta: 0.14, sweetSpotDelta: 0.05 },
-  leftFoot: { jitterPx: 1, swayPx: 1, rotateDeg: 9, speedDelta: 0.12, sweetSpotDelta: 0.04 },
-  nose: { jitterPx: 1.5, swayPx: 4, rotateDeg: 4, speedDelta: 0.1, sweetSpotDelta: 0.03 },
-  rightEye: { jitterPx: 0, swayPx: 0, rotateDeg: 0, speedDelta: 0.1, sweetSpotDelta: 0.03 },
-  leftEye: { jitterPx: 0, swayPx: 0, rotateDeg: 0, speedDelta: 0.1, sweetSpotDelta: 0.03 },
+  rightHand: { jitterPx: 1.5, swayPx: 0, rotateDeg: 0, speedDelta: 0.14, sweetSpotDelta: 0.04 },
+  leftHand: { jitterPx: 2.5, swayPx: 7, rotateDeg: 0, speedDelta: 0.16, sweetSpotDelta: 0.05 },
+  rightFoot: { jitterPx: 4, swayPx: 8, rotateDeg: 0, speedDelta: 0.2, sweetSpotDelta: 0.05 },
+  leftFoot: { jitterPx: 1, swayPx: 1, rotateDeg: 9, speedDelta: 0.18, sweetSpotDelta: 0.04 },
+  nose: { jitterPx: 1.5, swayPx: 4, rotateDeg: 4, speedDelta: 0.14, sweetSpotDelta: 0.03 },
+  rightEye: { jitterPx: 0, swayPx: 0, rotateDeg: 0, speedDelta: 0.14, sweetSpotDelta: 0.03 },
+  leftEye: { jitterPx: 0, swayPx: 0, rotateDeg: 0, speedDelta: 0.14, sweetSpotDelta: 0.03 },
 };
 
 export const HOLD_POSE_LABELS: Record<HoldPose, string> = {
