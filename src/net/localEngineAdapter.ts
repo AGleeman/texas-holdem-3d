@@ -7,6 +7,7 @@ import {
   createRoomState,
   exchangeBodyPartForChips,
   handleBetAction,
+  kickPlayer,
   rebuyChips,
   redeemBodyPart,
   removeBot,
@@ -189,6 +190,9 @@ export class LocalGameClient implements GameTransport {
         break;
       case 'REMOVE_BOT':
         res = removeBot(st, pid, Number(payload.seatIndex));
+        break;
+      case 'KICK_PLAYER':
+        res = kickPlayer(st, pid, Number(payload.seatIndex));
         break;
       case 'UPDATE_CONFIG':
         res = updateConfig(st, pid, (payload.config || {}) as Partial<RoomConfig>);

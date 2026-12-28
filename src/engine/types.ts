@@ -200,6 +200,7 @@ export interface RoomState {
   currentBet: number;
   minRaise: number;
   pot: number;
+  deadPotContribution: number;
   communityCards: Card[];
   riggedCommunityQueue: Card[];
   deck: Card[];

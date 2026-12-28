@@ -35,6 +35,7 @@ export const PlayerStatusStrip: React.FC<PlayerStatusStripProps> = ({
   onLeaveRoom,
 }) => {
   const selfSeat = view.seats.find((s) => s?.isSelf) ?? null;
+  const offlineCount = view.seats.filter((s) => s && !s.isBot && !s.connected).length;
   const hostName =
     view.members.find((m) => m.playerId === view.hostPlayerId)?.name ||
     view.seats.find((s) => s?.playerId === view.hostPlayerId)?.name ||
@@ -111,6 +112,11 @@ export const PlayerStatusStrip: React.FC<PlayerStatusStripProps> = ({
         <button className="btn btn-secondary btn-xs" onClick={onOpenScoreboard}>
           计分榜
         </button>
+        {view.isHost && offlineCount > 0 && (
+          <button className="btn btn-danger btn-xs" onClick={onOpenScoreboard}>
+            离线({offlineCount}) · 踢人
+          </button>
+        )}
         {selfSeat && Math.abs(yawDeg) > 5 && (
           <button className="btn btn-ghost btn-xs hide-sm" onClick={onResetYaw}>
             回正 ({yawDeg}°)

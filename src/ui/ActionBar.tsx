@@ -47,6 +47,18 @@ export const ActionBar: React.FC<ActionBarProps> = ({
   const toCall = selfSeat ? Math.max(0, view.currentBet - selfSeat.streetBet) : 0;
   const minRaiseTo = view.currentBet + view.minRaise;
   const maxRaiseTo = selfSeat ? selfSeat.streetBet + selfSeat.chips : minRaiseTo;
+  const legalMinRaise = Math.min(minRaiseTo, maxRaiseTo);
+  const effectivePot = Math.max(view.config.bigBlind, view.pot + toCall);
+  const potPresets = [
+    { label: '30%', pct: 0.3 },
+    { label: '50%', pct: 0.5 },
+    { label: '70%', pct: 0.7 },
+    { label: '满池', pct: 1.0 },
+  ].map((item) => {
+    const raw = view.currentBet + Math.round(effectivePot * item.pct);
+    const val = Math.min(maxRaiseTo, Math.max(legalMinRaise, raw));
+    return { ...item, val };
+  });
   const [raiseVal, setRaiseVal] = useState(minRaiseTo);
 
   useEffect(() => {
@@ -313,9 +325,22 @@ export const ActionBar: React.FC<ActionBarProps> = ({
 
                   {maxRaiseTo > view.currentBet && (
                     <div className="raise-widget">
+                      <div className="pot-preset-row">
+                        {potPresets.map((preset) => (
+                          <button
+                            key={preset.label}
+                            type="button"
+                            className={`pot-preset-btn ${raiseVal === preset.val ? 'is-selected' : ''}`}
+                            title={`底池 ${preset.label} → ${preset.val}`}
+                            onClick={() => setRaiseVal(preset.val)}
+                          >
+                            {preset.label}
+                          </button>
+                        ))}
+                      </div>
                       <input
                         type="range"
-                        min={Math.min(minRaiseTo, maxRaiseTo)}
+                        min={legalMinRaise}
                         max={maxRaiseTo}
                         step={Math.max(1, view.config.smallBlind)}
                         value={raiseVal}
@@ -325,7 +350,7 @@ export const ActionBar: React.FC<ActionBarProps> = ({
                         className="btn btn-primary"
                         onClick={() => onBetAction('RAISE', raiseVal)}
                       >
-                        加注 {raiseVal}
+                        {view.currentBet === 0 ? '下注' : '加注'} {raiseVal}
                       </button>
                     </div>
                   )}

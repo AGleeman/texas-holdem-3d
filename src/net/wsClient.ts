@@ -42,6 +42,54 @@ export interface GameTransport {
 
 const TOKEN_KEY = 'cheat_holdem_player_token';
 const NAME_KEY = 'cheat_holdem_player_name';
+const ACTIVE_ROOM_KEY = 'cheat_holdem_active_room';
+const ACTIVE_ROOM_TTL_MS = 15 * 60 * 1000;
+const RECONNECT_DELAYS_MS = [800, 1500, 2500, 3500];
+const PING_INTERVAL_MS = 15000;
+const PONG_TIMEOUT_MS = 10000;
+
+interface SavedRoomRef {
+  roomCode: string;
+  name: string;
+  savedAt: number;
+}
+
+function loadSavedRoom(): SavedRoomRef | null {
+  try {
+    const raw = sessionStorage.getItem(ACTIVE_ROOM_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<SavedRoomRef>;
+    if (!parsed.roomCode || typeof parsed.savedAt !== 'number') return null;
+    if (Date.now() - parsed.savedAt > ACTIVE_ROOM_TTL_MS) {
+      sessionStorage.removeItem(ACTIVE_ROOM_KEY);
+      return null;
+    }
+    return {
+      roomCode: String(parsed.roomCode).toUpperCase(),
+      name: String(parsed.name || loadSavedName() || '玩家'),
+      savedAt: parsed.savedAt,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function saveActiveRoom(roomCode: string, name: string): void {
+  try {
+    const data: SavedRoomRef = { roomCode: roomCode.toUpperCase(), name, savedAt: Date.now() };
+    sessionStorage.setItem(ACTIVE_ROOM_KEY, JSON.stringify(data));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function clearSavedRoom(): void {
+  try {
+    sessionStorage.removeItem(ACTIVE_ROOM_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
 
 export function getOrCreatePlayerToken(): string {
   try {
@@ -82,13 +130,22 @@ export class GameWsClient implements GameTransport {
   private listeners = new Set<(msg: ServerMessage) => void>();
   private statusListeners = new Set<(connected: boolean) => void>();
   private reconnectTimer: number | null = null;
+  private pingInterval: number | null = null;
+  private pongTimeout: number | null = null;
+  private reconnectAttempt = 0;
   private closedManually = false;
+  private inRoom = false;
+  private listenersBound = false;
   private pendingRoomJoin: { roomCode: string; name: string } | null = null;
 
   public connected = false;
 
   constructor(url: string = buildWsUrl()) {
     this.url = url;
+    const saved = loadSavedRoom();
+    if (saved) {
+      this.pendingRoomJoin = { roomCode: saved.roomCode, name: saved.name };
+    }
   }
 
   public onMessage(cb: (msg: ServerMessage) => void): () => void {
@@ -102,8 +159,76 @@ export class GameWsClient implements GameTransport {
     return () => this.statusListeners.delete(cb);
   }
 
+  public hasPendingRoom(): boolean {
+    return this.pendingRoomJoin !== null;
+  }
+
+  private onOnline = (): void => {
+    if (!this.closedManually && !this.connected) {
+      this.reconnectNow();
+    }
+  };
+
+  private onVisibilityChange = (): void => {
+    if (document.visibilityState === 'visible' && !this.closedManually && !this.connected) {
+      this.reconnectNow();
+    }
+  };
+
+  private bindNetworkListeners(): void {
+    if (this.listenersBound) return;
+    this.listenersBound = true;
+    window.addEventListener('online', this.onOnline);
+    document.addEventListener('visibilitychange', this.onVisibilityChange);
+  }
+
+  private unbindNetworkListeners(): void {
+    if (!this.listenersBound) return;
+    this.listenersBound = false;
+    window.removeEventListener('online', this.onOnline);
+    document.removeEventListener('visibilitychange', this.onVisibilityChange);
+  }
+
+  private clearHeartbeat(): void {
+    if (this.pingInterval !== null) {
+      clearInterval(this.pingInterval);
+      this.pingInterval = null;
+    }
+    if (this.pongTimeout !== null) {
+      clearTimeout(this.pongTimeout);
+      this.pongTimeout = null;
+    }
+  }
+
+  private clearPongTimeout(): void {
+    if (this.pongTimeout !== null) {
+      clearTimeout(this.pongTimeout);
+      this.pongTimeout = null;
+    }
+  }
+
+  private startHeartbeat(): void {
+    this.clearHeartbeat();
+    this.pingInterval = window.setInterval(() => {
+      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+      this.send({ type: 'PING' });
+      this.clearPongTimeout();
+      this.pongTimeout = window.setTimeout(() => {
+        // Half-open TCP socket detected: force close so onclose schedules immediate reconnect
+        if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+          try {
+            this.ws.close(4002, 'Heartbeat timeout');
+          } catch {
+            // ignore
+          }
+        }
+      }, PONG_TIMEOUT_MS);
+    }, PING_INTERVAL_MS);
+  }
+
   public connect(): void {
     this.closedManually = false;
+    this.bindNetworkListeners();
     if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
       return;
     }
@@ -112,7 +237,10 @@ export class GameWsClient implements GameTransport {
     this.ws = ws;
 
     ws.onopen = () => {
+      if (this.ws !== ws) return;
       this.connected = true;
+      this.reconnectAttempt = 0;
+      this.startHeartbeat();
       this.statusListeners.forEach((cb) => cb(true));
       this.send({ type: 'LIST_ROOMS' });
       if (this.pendingRoomJoin) {
@@ -126,15 +254,22 @@ export class GameWsClient implements GameTransport {
     };
 
     ws.onmessage = (ev) => {
+      if (this.ws !== ws) return;
+      this.clearPongTimeout();
       try {
         const msg = JSON.parse(String(ev.data)) as ServerMessage;
         if (msg.type === 'IDENTITY') {
-          this.pendingRoomJoin = {
-            roomCode: msg.roomCode,
-            name: loadSavedName() || '玩家',
-          };
+          this.inRoom = true;
+          const playerName = loadSavedName() || this.pendingRoomJoin?.name || '玩家';
+          this.pendingRoomJoin = { roomCode: msg.roomCode, name: playerName };
+          saveActiveRoom(msg.roomCode, playerName);
         } else if (msg.type === 'LEFT_ROOM') {
+          this.inRoom = false;
           this.pendingRoomJoin = null;
+          clearSavedRoom();
+        } else if (msg.type === 'ERROR' && !this.inRoom && msg.error.includes('不存在')) {
+          this.pendingRoomJoin = null;
+          clearSavedRoom();
         }
         this.listeners.forEach((cb) => cb(msg));
       } catch {
@@ -142,9 +277,18 @@ export class GameWsClient implements GameTransport {
       }
     };
 
-    ws.onclose = () => {
+    ws.onclose = (ev) => {
+      if (this.ws !== ws) return;
+      this.clearHeartbeat();
       this.connected = false;
+      this.ws = null;
       this.statusListeners.forEach((cb) => cb(false));
+      // 4001 means another tab with the same playerToken took over; stop auto-reconnecting here
+      if (ev.code === 4001) {
+        this.inRoom = false;
+        this.pendingRoomJoin = null;
+        return;
+      }
       if (!this.closedManually) {
         this.scheduleReconnect();
       }
@@ -155,12 +299,27 @@ export class GameWsClient implements GameTransport {
     };
   }
 
+  public reconnectNow(): void {
+    if (this.closedManually) return;
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.reconnectAttempt = 0;
+    if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
+      return;
+    }
+    this.connect();
+  }
+
   private scheduleReconnect(): void {
     if (this.reconnectTimer !== null) return;
+    const delay = RECONNECT_DELAYS_MS[Math.min(this.reconnectAttempt, RECONNECT_DELAYS_MS.length - 1)];
+    this.reconnectAttempt += 1;
     this.reconnectTimer = window.setTimeout(() => {
       this.reconnectTimer = null;
       this.connect();
-    }, 1800);
+    }, delay);
   }
 
   public send(payload: Record<string, unknown>): void {
@@ -170,16 +329,21 @@ export class GameWsClient implements GameTransport {
   }
 
   public clearPendingRoom(): void {
+    this.inRoom = false;
     this.pendingRoomJoin = null;
+    clearSavedRoom();
   }
 
   public disconnect(): void {
     this.closedManually = true;
+    this.unbindNetworkListeners();
+    this.clearHeartbeat();
     if (this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
-    this.ws?.close();
+    const ws = this.ws;
     this.ws = null;
+    ws?.close();
   }
 }

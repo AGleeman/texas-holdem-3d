@@ -188,4 +188,140 @@ describe('WebSocket authoritative poker server', () => {
       await c2.close();
     }
   });
+
+  it('auto-folds and vacates seat on player disconnect and supports host kick', async () => {
+    srv = createPokerServer({
+      port: 0,
+      host: '127.0.0.1',
+      botDelayMinMs: 20,
+      botDelayMaxMs: 40,
+      disconnectGraceMs: 140,
+      disconnectTurnTimeoutMs: 60,
+    });
+    const addr = await srv.listen();
+    const port = typeof addr === 'object' && addr ? addr.port : 3001;
+
+    const c1 = await openClient(port);
+    const c2 = await openClient(port);
+    const c3 = await openClient(port);
+
+    try {
+      const id1P = c1.waitFor((m) => m.type === 'IDENTITY', 'c1 ID');
+      c1.send({ type: 'CREATE_ROOM', name: 'Host' });
+      const { roomCode } = await id1P;
+
+      const id2P = c2.waitFor((m) => m.type === 'IDENTITY', 'c2 ID');
+      c2.send({ type: 'JOIN_ROOM', roomCode, name: 'Crasher' });
+      await id2P;
+
+      const id3P = c3.waitFor((m) => m.type === 'IDENTITY', 'c3 ID');
+      c3.send({ type: 'JOIN_ROOM', roomCode, name: 'Stayer' });
+      await id3P;
+
+      c1.send({ type: 'SIT_DOWN', seatIndex: 0 });
+      c2.send({ type: 'SIT_DOWN', seatIndex: 1 });
+      c3.send({ type: 'SIT_DOWN', seatIndex: 2 });
+      await c1.waitFor(
+        (m) => m.type === 'ROOM_STATE' && Boolean(m.view.seats[0] && m.view.seats[1] && m.view.seats[2]),
+        '3 players seated'
+      );
+
+      c1.send({ type: 'START_GAME', force: true });
+      await c1.waitFor(
+        (m) => m.type === 'ROOM_STATE' && m.view.street === 'PREFLOP',
+        '3p PREFLOP'
+      );
+
+      // c2 crashes (closes socket) -> seat 1 is vacated after grace timer
+      await c2.close();
+      await c1.waitFor(
+        (m) => m.type === 'ROOM_STATE' && m.view.seats[1] === null,
+        'c2 seat vacated after disconnect',
+        3000
+      );
+
+      // Host kicks c3 -> c3 receives LEFT_ROOM and seat 2 becomes null
+      const kickedLeft = c3.waitFor((m) => m.type === 'LEFT_ROOM', 'c3 LEFT_ROOM');
+      c1.send({ type: 'KICK_PLAYER', seatIndex: 2 });
+      await kickedLeft;
+      await c1.waitFor(
+        (m) => m.type === 'ROOM_STATE' && m.view.seats[2] === null,
+        'c3 seat cleared after kick'
+      );
+    } finally {
+      await c1.close();
+      await c2.close();
+      await c3.close();
+    }
+  });
+
+  it('restores original seat and hole cards when disconnected player auto-reconnects within grace period', async () => {
+    srv = createPokerServer({
+      port: 0,
+      host: '127.0.0.1',
+      botDelayMinMs: 20,
+      botDelayMaxMs: 40,
+      disconnectGraceMs: 320,
+      disconnectTurnTimeoutMs: 500,
+    });
+    const addr = await srv.listen();
+    const port = typeof addr === 'object' && addr ? addr.port : 3001;
+
+    const c1 = await openClient(port);
+    const c2 = await openClient(port);
+    let c2Re: TestClient | null = null;
+
+    try {
+      const id1P = c1.waitFor((m) => m.type === 'IDENTITY', 'c1 ID');
+      c1.send({ type: 'CREATE_ROOM', name: 'Host' });
+      const { roomCode } = await id1P;
+
+      const fixedToken = 'tok-reconnect-player';
+      const id2P = c2.waitFor((m) => m.type === 'IDENTITY', 'c2 ID');
+      c2.send({ type: 'JOIN_ROOM', roomCode, name: 'Flaky', playerToken: fixedToken });
+      await id2P;
+
+      c1.send({ type: 'SIT_DOWN', seatIndex: 0 });
+      c2.send({ type: 'SIT_DOWN', seatIndex: 1 });
+      await c1.waitFor(
+        (m) => m.type === 'ROOM_STATE' && Boolean(m.view.seats[0] && m.view.seats[1]),
+        'both seated'
+      );
+
+      c1.send({ type: 'START_GAME', force: true });
+      const pre = await c2.waitFor(
+        (m) => m.type === 'ROOM_STATE' && m.view.street === 'PREFLOP',
+        'PREFLOP started'
+      );
+      const origCardIds = pre.view.seats[1].holeCards.map((c: any) => c.id);
+
+      // Simulate brief network drop
+      await c2.close();
+      await c1.waitFor(
+        (m) => m.type === 'ROOM_STATE' && m.view.seats[1]?.connected === false,
+        'c2 marked disconnected'
+      );
+
+      // Reconnect within grace period using the same playerToken
+      c2Re = await openClient(port);
+      const reIdP = c2Re.waitFor((m) => m.type === 'IDENTITY', 'c2Re ID');
+      c2Re.send({ type: 'JOIN_ROOM', roomCode, name: 'Flaky', playerToken: fixedToken });
+      await reIdP;
+
+      const reState = await c2Re.waitFor(
+        (m) => m.type === 'ROOM_STATE' && m.view.seats[1]?.connected === true,
+        'c2Re restored online'
+      );
+      expect(reState.view.seats[1].holeCards.map((c: any) => c.id)).toEqual(origCardIds);
+
+      // Waiting past grace period must NOT kick the reconnected player
+      await new Promise((r) => setTimeout(r, 400));
+      expect(c1.messages[c1.messages.length - 1].view.seats[1]).not.toBeNull();
+      expect(c1.messages[c1.messages.length - 1].view.seats[1].connected).toBe(true);
+    } finally {
+      await c1.close();
+      await c2.close();
+      if (c2Re) await c2Re.close();
+    }
+  });
 });

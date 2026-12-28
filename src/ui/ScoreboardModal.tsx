@@ -4,10 +4,11 @@ import { BODY_PART_LABELS, BODY_PART_SEQUENCE, getMissingPartKeys } from '../eng
 
 interface ScoreboardModalProps {
   view: ClientRoomView;
+  onKickSeat?: (seatIndex: number) => void;
   onClose: () => void;
 }
 
-export const ScoreboardModal: React.FC<ScoreboardModalProps> = ({ view, onClose }) => {
+export const ScoreboardModal: React.FC<ScoreboardModalProps> = ({ view, onKickSeat, onClose }) => {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -50,6 +51,7 @@ export const ScoreboardModal: React.FC<ScoreboardModalProps> = ({ view, onClose 
                 <th>总投入</th>
                 <th>当前筹码</th>
                 <th>水上 / 水下</th>
+                {view.isHost && onKickSeat && <th>操作</th>}
               </tr>
             </thead>
             <tbody>
@@ -75,9 +77,13 @@ export const ScoreboardModal: React.FC<ScoreboardModalProps> = ({ view, onClose 
                       {p.isBot && <span className="bot-tag">AI</span>}
                     </td>
                     <td>
-                      <span className={p.dead ? 'dead-badge' : 'alive-badge'}>
-                        {p.beheaded ? '已砍头' : p.dead ? '已阵亡' : '存活'}
-                      </span>
+                      {!p.isBot && !p.connected ? (
+                        <span className="dead-badge">已离线</span>
+                      ) : (
+                        <span className={p.dead ? 'dead-badge' : 'alive-badge'}>
+                          {p.beheaded ? '已砍头' : p.dead ? '已阵亡' : '存活'}
+                        </span>
+                      )}
                     </td>
                     <td>
                       {p.beheaded ? (
@@ -98,6 +104,25 @@ export const ScoreboardModal: React.FC<ScoreboardModalProps> = ({ view, onClose 
                     </td>
                     <td className="gold-text"><strong>{p.chips}</strong></td>
                     <td className={profitClass}><strong>{profitLabel}</strong></td>
+                    {view.isHost && onKickSeat && (
+                      <td>
+                        {!p.isSelf && (
+                          <button
+                            type="button"
+                            className="btn btn-danger btn-xs"
+                            onClick={() => {
+                              if (!p.isBot && p.connected) {
+                                const ok = window.confirm(`确定将 #${p.seatIndex + 1} ${p.name} 移出房间吗？`);
+                                if (!ok) return;
+                              }
+                              onKickSeat(p.seatIndex);
+                            }}
+                          >
+                            踢出
+                          </button>
+                        )}
+                      </td>
+                    )}
                   </tr>
                 );
               })}

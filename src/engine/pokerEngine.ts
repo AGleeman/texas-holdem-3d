@@ -108,6 +108,7 @@ export function createRoomState(
     currentBet: 0,
     minRaise: config.bigBlind,
     pot: 0,
+    deadPotContribution: 0,
     communityCards: [],
     riggedCommunityQueue: [],
     deck: [],
@@ -318,6 +319,9 @@ function vacateSeat(state: RoomState, playerId: string): EngineResult {
   const wasActive = isHandInProgress(state) && !seat.folded && seat.holeCards.length > 0;
   const seatIdx = seat.seatIndex;
   const wasTurn = state.currentTurnSeatIndex === seatIdx;
+  if (isHandInProgress(state) && seat.totalContribution > 0) {
+    state.deadPotContribution += seat.totalContribution;
+  }
   if (wasActive) {
     seat.folded = true;
   }
@@ -326,10 +330,40 @@ function vacateSeat(state: RoomState, playerId: string): EngineResult {
   if (member) member.seatIndex = null;
   appendLog(state, `${seat.name} 离开了 ${seatLabel(seatIdx)} 号位`);
 
-  if (wasActive) {
+  if (wasActive || wasTurn) {
     checkHandCompletionOrAdvance(state, wasTurn ? seatIdx : null);
   }
   return { ok: true };
+}
+
+export function kickPlayer(
+  state: RoomState,
+  requesterId: string,
+  targetSeatIndex: number
+): EngineResult<{ kickedPlayerId: string; kickedName: string; isBot: boolean }> {
+  if (requesterId !== state.hostPlayerId) {
+    return { ok: false, error: '仅房主可踢出玩家' };
+  }
+  if (!Number.isInteger(targetSeatIndex) || targetSeatIndex < 0 || targetSeatIndex >= MAX_SEATS) {
+    return { ok: false, error: '无效的座位编号' };
+  }
+  const target = state.seats[targetSeatIndex];
+  if (!target) return { ok: false, error: '该座位空着' };
+  if (target.playerId === requesterId) return { ok: false, error: '不能踢出自己' };
+
+  const kickedPlayerId = target.playerId;
+  const kickedName = target.name;
+  const isBot = target.isBot;
+
+  if (isBot) {
+    vacateSeat(state, kickedPlayerId);
+    appendLog(state, `房主将机器人 ${kickedName} 移出了房间`);
+  } else {
+    appendLog(state, `房主将 ${seatLabel(targetSeatIndex)} ${kickedName} 移出了房间`);
+    leaveRoom(state, kickedPlayerId);
+  }
+
+  return { ok: true, data: { kickedPlayerId, kickedName, isBot } };
 }
 
 export function standUp(state: RoomState, playerId: string): EngineResult {
@@ -539,6 +573,7 @@ function beginNewHand(state: RoomState, rng: () => number): EngineResult {
   state.communityCards = [];
   state.riggedCommunityQueue = [];
   state.pot = 0;
+  state.deadPotContribution = 0;
   state.currentBet = 0;
   state.minRaise = state.config.bigBlind;
   state.lastShowdown = null;
@@ -558,11 +593,12 @@ function beginNewHand(state: RoomState, rng: () => number): EngineResult {
     s.activeSwapSession = null;
     s.activeBribeSession = null;
     s.lastActionLabel = '';
-    if (!s.dead && s.chips > 0) {
+    if (!s.dead && s.chips > 0 && (s.isBot || s.connected)) {
       s.folded = false;
     } else {
       s.folded = true;
-      s.lastActionLabel = s.dead ? '已阵亡' : '筹码归零';
+      s.actedThisStreet = true;
+      s.lastActionLabel = s.dead ? '已阵亡' : !s.isBot && !s.connected ? '离线观望' : '筹码归零';
     }
   }
 
@@ -619,7 +655,12 @@ function beginNewHand(state: RoomState, rng: () => number): EngineResult {
     `第 ${state.handNumber} 手开始 · 庄家 ${seatLabel(nextDealer)}，小盲 ${seatLabel(sbSeat)}，大盲 ${seatLabel(bbSeat)}`
   );
 
-  if (firstActor === null) {
+  const actionable = getActionablePlayers(state);
+  if (
+    firstActor === null ||
+    actionable.length === 0 ||
+    (actionable.length === 1 && actionable[0].streetBet >= state.currentBet)
+  ) {
     runOutAndShowdown(state);
   }
   return { ok: true };
@@ -909,6 +950,25 @@ function processBustDeaths(state: RoomState): void {
   }
 }
 
+function finalizeHandSettlement(state: RoomState): void {
+  state.pot = 0;
+  state.deadPotContribution = 0;
+  state.currentBet = 0;
+  state.currentTurnSeatIndex = null;
+  state.riggedCommunityQueue = [];
+  for (const p of getOccupiedSeats(state)) {
+    p.streetBet = 0;
+    p.actedThisStreet = false;
+    p.cheatedThisStreet = false;
+    p.activeSwapSession = null;
+    p.activeBribeSession = null;
+    p.bribeOffer = null;
+    p.bribeSpecifyPending = false;
+    p.peekInfo = null;
+  }
+  processBustDeaths(state);
+}
+
 function resolveLastStanding(state: RoomState, winner: SeatPlayer | null): void {
   const winners: ShowdownWinner[] = [];
   if (winner) {
@@ -929,10 +989,8 @@ function resolveLastStanding(state: RoomState, winner: SeatPlayer | null): void 
     revealedHands: {},
   };
   state.lastShowdown = summary;
-  state.pot = 0;
   state.street = 'SHOWDOWN';
-  state.currentTurnSeatIndex = null;
-  processBustDeaths(state);
+  finalizeHandSettlement(state);
 }
 
 export function buildSidePots(seats: Array<SeatPlayer | null>): PotSlice[] {
@@ -994,6 +1052,16 @@ function resolveShowdown(state: RoomState): void {
   }
 
   const pots = buildSidePots(state.seats);
+  if (state.deadPotContribution > 0) {
+    if (pots.length > 0) {
+      pots[0].amount += state.deadPotContribution;
+    } else if (active.length > 0) {
+      pots.push({
+        amount: state.deadPotContribution,
+        eligibleSeats: active.map((a) => a.seatIndex),
+      });
+    }
+  }
   const payoutMap = new Map<number, number>();
   const labelMap = new Map<number, string>();
 
@@ -1049,14 +1117,12 @@ function resolveShowdown(state: RoomState): void {
     reason: 'SHOWDOWN',
     revealedHands,
   };
-  state.pot = 0;
   state.street = 'SHOWDOWN';
-  state.currentTurnSeatIndex = null;
 
   for (const w of winners) {
     appendLog(state, `${seatLabel(w.seatIndex)} ${w.name} 凭「${w.handLabel}」赢得 ${w.amount}`);
   }
-  processBustDeaths(state);
+  finalizeHandSettlement(state);
 }
 
 // ======================= CHEATING: SWAP =======================

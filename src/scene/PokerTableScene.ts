@@ -21,7 +21,23 @@ const SEAT_RZ = 2.75;
 const TABLE_TOP_Y = 0.88;
 
 const POT_CENTER = new THREE.Vector3(0, TABLE_TOP_Y + 0.05, 0.62);
+const DEALER_HAND_POS = new THREE.Vector3(-0.12, TABLE_TOP_Y + 0.28, -TABLE_RZ + 0.16);
 const CHIP_COLOR_HEX = [0xef4444, 0x3b82f6, 0xf59e0b, 0x10b981, 0xa855f7];
+
+interface FlyingCard {
+  pivot: THREE.Group;
+  faceMat: THREE.MeshStandardMaterial | null;
+  start: THREE.Vector3;
+  end: THREE.Vector3;
+  endRotX: number;
+  endRotY: number;
+  flipToFace: boolean;
+  arcHeight: number;
+  elapsed: number;
+  delay: number;
+  duration: number;
+  onArrive?: () => void;
+}
 
 interface FlyingChip {
   mesh: THREE.Mesh;
@@ -95,6 +111,9 @@ export class PokerTableScene {
     roughness: 0.45,
   });
   private flyingChips: FlyingChip[] = [];
+  private flyingCards: FlyingCard[] = [];
+  private lastCommunityCount = 0;
+  private pendingCommunityReveal = new Set<number>();
 
   // First-person held rig attached to camera
   private fpRig = new THREE.Group();
@@ -532,6 +551,66 @@ export class PokerTableScene {
     return chip;
   }
 
+  private spawnDealtCard(
+    start: THREE.Vector3,
+    end: THREE.Vector3,
+    opts: {
+      faceTex?: THREE.Texture | null;
+      endRotX: number;
+      endRotY: number;
+      flipToFace: boolean;
+      arcHeight: number;
+      delay: number;
+      duration: number;
+      scale?: number;
+      onArrive?: () => void;
+    }
+  ): void {
+    const pivot = new THREE.Group();
+    const s = opts.scale ?? 1;
+    pivot.scale.setScalar(s);
+    let faceMat: THREE.MeshStandardMaterial | null = null;
+    if (opts.faceTex) {
+      faceMat = new THREE.MeshStandardMaterial({ map: opts.faceTex, roughness: 0.38 });
+      const front = new THREE.Mesh(this.showdownCardGeo, faceMat);
+      front.position.z = 0.004;
+      const back = new THREE.Mesh(this.showdownCardGeo, this.showdownBackMat);
+      back.rotation.y = Math.PI;
+      back.position.z = -0.004;
+      pivot.add(front, back);
+    } else {
+      const back = new THREE.Mesh(this.showdownCardGeo, this.showdownBackMat);
+      back.material = this.showdownBackMat;
+      pivot.add(back);
+    }
+    pivot.position.copy(start);
+    pivot.rotation.set(-Math.PI / 2, opts.flipToFace ? Math.PI : 0, 0);
+    pivot.visible = false;
+    this.scene.add(pivot);
+    this.flyingCards.push({
+      pivot,
+      faceMat,
+      start: start.clone(),
+      end: end.clone(),
+      endRotX: opts.endRotX,
+      endRotY: opts.endRotY,
+      flipToFace: opts.flipToFace,
+      arcHeight: opts.arcHeight,
+      elapsed: 0,
+      delay: opts.delay,
+      duration: opts.duration,
+      onArrive: opts.onArrive,
+    });
+  }
+
+  private clearFlyingCards(): void {
+    for (const fc of this.flyingCards) {
+      this.scene.remove(fc.pivot);
+      if (fc.faceMat) fc.faceMat.dispose();
+    }
+    this.flyingCards = [];
+  }
+
   private spawnChipFlight(
     start: THREE.Vector3,
     end: THREE.Vector3,
@@ -775,15 +854,93 @@ export class PokerTableScene {
       this.smoothYaw = 0;
     }
 
-    // Update community cards
+    // Dealer dealing animations: hole cards on new hand + community cards flipping into center
+    if (handChanged || view.street === 'WAITING') {
+      this.clearFlyingCards();
+      this.pendingCommunityReveal.clear();
+      this.lastCommunityCount = 0;
+    }
+
+    const dealtNewHoleCards =
+      this.hasInitialSync &&
+      handChanged &&
+      view.street !== 'WAITING' &&
+      view.street !== 'GAME_OVER';
+    if (dealtNewHoleCards) {
+      const dealtSeats = this.seatNodes.filter((n) => {
+        const s = view.seats[n.index];
+        return Boolean(s && !s.dead && s.holeCardCount > 0);
+      });
+      if (dealtSeats.length > 0) {
+        this.dealerStickman.triggerDealMotion(Math.min(8, dealtSeats.length * 2));
+        let dealIdx = 0;
+        for (let round = 0; round < 2; round++) {
+          for (const n of dealtSeats) {
+            const seat = view.seats[n.index]!;
+            const dest = n.seatRimAnchor.clone();
+            dest.y = TABLE_TOP_Y + 0.04;
+            this.spawnDealtCard(DEALER_HAND_POS, dest, {
+              endRotX: -Math.PI / 2,
+              endRotY: seat.isSelf ? 0 : n.facingAngle,
+              flipToFace: false,
+              arcHeight: 0.16,
+              delay: dealIdx * 0.065,
+              duration: 0.32,
+              scale: 0.65,
+            });
+            dealIdx++;
+          }
+        }
+      }
+    }
+
+    const newCommunityCount =
+      this.hasInitialSync && view.communityCards.length > this.lastCommunityCount
+        ? view.communityCards.length - this.lastCommunityCount
+        : 0;
+    if (newCommunityCount > 0) {
+      this.dealerStickman.triggerDealMotion(newCommunityCount);
+      const baseDelay = dealtNewHoleCards ? 0.35 : 0;
+      for (let i = this.lastCommunityCount; i < view.communityCards.length; i++) {
+        const card = view.communityCards[i];
+        const mesh = this.communityMeshes[i];
+        if (!card || !mesh) continue;
+        const offset = i - this.lastCommunityCount;
+        this.pendingCommunityReveal.add(i);
+        mesh.visible = false;
+        this.spawnDealtCard(DEALER_HAND_POS, mesh.position.clone().setY(TABLE_TOP_Y + 0.03), {
+          faceTex: getCardFaceTexture(card),
+          endRotX: -Math.PI / 2,
+          endRotY: 0,
+          flipToFace: true,
+          arcHeight: 0.18,
+          delay: baseDelay + offset * 0.14,
+          duration: 0.36,
+          scale: 1.25,
+          onArrive: () => {
+            this.pendingCommunityReveal.delete(i);
+            const curCard = this.currentView?.communityCards[i];
+            if (curCard && mesh) {
+              const mat = mesh.material as THREE.MeshStandardMaterial;
+              mat.map = getCardFaceTexture(curCard);
+              mat.needsUpdate = true;
+              mesh.visible = true;
+            }
+          },
+        });
+      }
+    }
+    this.lastCommunityCount = view.communityCards.length;
+
+    // Update community cards (hide ones still flying in from the dealer)
     for (let i = 0; i < 5; i++) {
       const card = view.communityCards[i];
       const mesh = this.communityMeshes[i];
       if (card) {
-        mesh.visible = true;
         const mat = mesh.material as THREE.MeshStandardMaterial;
         mat.map = getCardFaceTexture(card);
         mat.needsUpdate = true;
+        mesh.visible = !this.pendingCommunityReveal.has(i);
       } else {
         mesh.visible = false;
       }
@@ -827,8 +984,9 @@ export class PokerTableScene {
         }
         node.showdownCardGroup.visible = true;
         if (shouldStartFlip) {
+          const baseFlipDelay = newCommunityCount > 0 ? newCommunityCount * 0.14 + 0.42 : 0.1;
           node.showdownFlipActive = true;
-          node.showdownFlipDelay = revealOrder * 0.16;
+          node.showdownFlipDelay = baseFlipDelay + revealOrder * 0.16;
           node.showdownFlipElapsed = 0;
           node.showdownCardPivots[0].rotation.y = Math.PI;
           node.showdownCardPivots[1].rotation.y = Math.PI;
@@ -875,13 +1033,19 @@ export class PokerTableScene {
     this.lastSyncedStreet = view.street;
     this.hasInitialSync = true;
 
-    // Update first-person hole cards & limb (hidden when blind or dead; nudged into visible side for single eye)
+    // Update first-person hole cards & limb (hidden when blind, dead, or already flipped onto table at showdown)
+    const selfRevealedAtShowdown = Boolean(
+      selfSeat &&
+        view.street === 'SHOWDOWN' &&
+        view.lastShowdown?.revealedHands[selfSeat.seatIndex]
+    );
     if (
       selfSeat &&
       selfSeat.holeCards &&
       selfSeat.holeCards.length > 0 &&
       !selfSeat.folded &&
       !selfSeat.dead &&
+      !selfRevealedAtShowdown &&
       selfSeat.visionState !== 'blind'
     ) {
       this.fpRig.visible = true;
@@ -1003,10 +1167,14 @@ export class PokerTableScene {
     node.lastActionKey = actionKey;
     this.updateSeatBetStack(node, this.currentView?.street === 'WAITING' ? 0 : seat.streetBet, seat.allIn);
 
+    const revealedOnTable = Boolean(
+      this.currentView?.street === 'SHOWDOWN' &&
+        this.currentView.lastShowdown?.revealedHands[seat.seatIndex]
+    );
     node.stickman.applyState(
       seat.bodyParts,
       seat.holdPose,
-      seat.holeCardCount,
+      revealedOnTable ? 0 : seat.holeCardCount,
       seat.holeCards,
       seat.folded,
       seat.isTurn,
@@ -1036,6 +1204,8 @@ export class PokerTableScene {
       ? '已砍头'
       : seat.dead
       ? '已阵亡'
+      : !seat.isBot && !seat.connected
+      ? '已离线'
       : isWaiting
       ? seat.ready
         ? '已准备'
@@ -1437,6 +1607,32 @@ export class PokerTableScene {
       }
     }
 
+    // Update dealer dealt flying cards
+    for (let i = this.flyingCards.length - 1; i >= 0; i--) {
+      const card = this.flyingCards[i];
+      if (card.delay > 0) {
+        card.delay -= dt;
+        continue;
+      }
+      card.elapsed += dt;
+      const t = Math.min(1, card.elapsed / card.duration);
+      const ease = 1 - Math.pow(1 - t, 2.5);
+      card.pivot.visible = true;
+      card.pivot.position.lerpVectors(card.start, card.end, ease);
+      card.pivot.position.y += Math.sin(t * Math.PI) * card.arcHeight;
+      card.pivot.rotation.x = THREE.MathUtils.lerp(-Math.PI / 2, card.endRotX, ease);
+      card.pivot.rotation.y = card.flipToFace
+        ? Math.PI * (1 - ease)
+        : THREE.MathUtils.lerp(0, card.endRotY, ease);
+      card.pivot.rotation.z = Math.sin(t * Math.PI) * 0.2;
+      if (t >= 1) {
+        this.scene.remove(card.pivot);
+        if (card.faceMat) card.faceMat.dispose();
+        if (card.onArrive) card.onArrive();
+        this.flyingCards.splice(i, 1);
+      }
+    }
+
     this.renderer.render(this.scene, this.camera);
   };
 
@@ -1455,6 +1651,7 @@ export class PokerTableScene {
       this.scene.remove(fc.mesh);
     }
     this.flyingChips = [];
+    this.clearFlyingCards();
     this.dealerStickman.dispose();
     this.memeWalls?.dispose();
     for (const n of this.seatNodes) {

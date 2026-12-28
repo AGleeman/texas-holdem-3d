@@ -17,6 +17,7 @@ import {
   getOccupiedSeats,
   handleBetAction,
   joinRoom,
+  kickPlayer,
   leaveRoom,
   markPlayerDisconnected,
   rebuyChips,
@@ -100,12 +101,16 @@ export function createPokerServer(options = {}) {
   const botDelayMinMs = options.botDelayMinMs ?? 850;
   const botDelayMaxMs = options.botDelayMaxMs ?? 1500;
   const roomCleanupDelayMs = options.roomCleanupDelayMs ?? 10 * 60 * 1000;
+  const disconnectGraceMs = options.disconnectGraceMs ?? 30000;
+  const disconnectTurnTimeoutMs = options.disconnectTurnTimeoutMs ?? 5000;
 
   /**
    * @type {Map<string, {
    *   state: any,
    *   clients: Map<string, WebSocket>,
    *   botTimer: ReturnType<typeof setTimeout> | null,
+   *   turnTimeoutTimer: ReturnType<typeof setTimeout> | null,
+   *   disconnectTimers: Map<string, ReturnType<typeof setTimeout>>,
    *   cleanupTimer: ReturnType<typeof setTimeout> | null,
    * }>}
    */
@@ -178,6 +183,66 @@ export function createPokerServer(options = {}) {
     }
   }
 
+  function clearTurnTimeout(room) {
+    if (room.turnTimeoutTimer) {
+      clearTimeout(room.turnTimeoutTimer);
+      room.turnTimeoutTimer = null;
+    }
+  }
+
+  function clearDisconnectTimer(room, playerId) {
+    const t = room.disconnectTimers.get(playerId);
+    if (t) {
+      clearTimeout(t);
+      room.disconnectTimers.delete(playerId);
+    }
+  }
+
+  function clearAllRoomTimers(room) {
+    clearBotTimer(room);
+    clearTurnTimeout(room);
+    for (const t of room.disconnectTimers.values()) clearTimeout(t);
+    room.disconnectTimers.clear();
+    if (room.cleanupTimer) {
+      clearTimeout(room.cleanupTimer);
+      room.cleanupTimer = null;
+    }
+  }
+
+  function scheduleDisconnectedTurnIfNeeded(roomCode) {
+    const room = rooms.get(roomCode);
+    if (!room) return;
+    clearTurnTimeout(room);
+
+    const state = room.state;
+    if (state.street === 'WAITING' || state.street === 'SHOWDOWN' || state.street === 'GAME_OVER') return;
+    const turnSeat = state.currentTurnSeatIndex;
+    if (turnSeat === null || turnSeat === undefined) return;
+    const player = state.seats[turnSeat];
+    if (!player || player.isBot || player.connected) return;
+
+    room.turnTimeoutTimer = setTimeout(() => {
+      const activeRoom = rooms.get(roomCode);
+      if (!activeRoom) return;
+      activeRoom.turnTimeoutTimer = null;
+      const st = activeRoom.state;
+      if (st.street === 'WAITING' || st.street === 'SHOWDOWN' || st.street === 'GAME_OVER') return;
+      if (st.currentTurnSeatIndex !== turnSeat) {
+        scheduleDisconnectedTurnIfNeeded(roomCode);
+        return;
+      }
+      const p = st.seats[turnSeat];
+      if (!p || p.isBot || p.connected) return;
+
+      const toCall = Math.max(0, st.currentBet - p.streetBet);
+      handleBetAction(st, p.playerId, toCall === 0 ? 'CHECK' : 'FOLD');
+      broadcastRoomState(roomCode);
+      scheduleBotTurnIfNeeded(roomCode);
+      scheduleDisconnectedTurnIfNeeded(roomCode);
+    }, disconnectTurnTimeoutMs);
+    if (typeof room.turnTimeoutTimer.unref === 'function') room.turnTimeoutTimer.unref();
+  }
+
   function scheduleCleanupIfEmpty(roomCode) {
     const room = rooms.get(roomCode);
     if (!room) return;
@@ -189,7 +254,7 @@ export function createPokerServer(options = {}) {
       room.cleanupTimer = setTimeout(() => {
         const cur = rooms.get(roomCode);
         if (cur && cur.clients.size === 0) {
-          clearBotTimer(cur);
+          clearAllRoomTimers(cur);
           rooms.delete(roomCode);
         }
       }, roomCleanupDelayMs);
@@ -233,6 +298,7 @@ export function createPokerServer(options = {}) {
           emitSideEffects(roomCode, objRes.effects);
           broadcastRoomState(roomCode);
           scheduleBotTurnIfNeeded(roomCode);
+          scheduleDisconnectedTurnIfNeeded(roomCode);
           return;
         }
       }
@@ -244,6 +310,7 @@ export function createPokerServer(options = {}) {
         st.currentTurnSeatIndex !== turnSeat
       ) {
         scheduleBotTurnIfNeeded(roomCode);
+        scheduleDisconnectedTurnIfNeeded(roomCode);
         return;
       }
 
@@ -258,6 +325,7 @@ export function createPokerServer(options = {}) {
       }
       broadcastRoomState(roomCode);
       scheduleBotTurnIfNeeded(roomCode);
+      scheduleDisconnectedTurnIfNeeded(roomCode);
     }, delay);
   }
 
@@ -265,19 +333,37 @@ export function createPokerServer(options = {}) {
     const meta = socketMeta.get(ws);
     if (!meta || !meta.roomCode) return;
     const roomCode = meta.roomCode;
+    const playerId = meta.playerId;
     const room = rooms.get(roomCode);
     meta.roomCode = null;
     if (!room) return;
-    if (room.clients.get(meta.playerId) === ws) {
-      room.clients.delete(meta.playerId);
+    if (room.clients.get(playerId) === ws) {
+      room.clients.delete(playerId);
     }
     if (permanentLeave) {
-      leaveRoom(room.state, meta.playerId);
+      clearDisconnectTimer(room, playerId);
+      leaveRoom(room.state, playerId);
       broadcastRoomState(roomCode);
       scheduleBotTurnIfNeeded(roomCode);
+      scheduleDisconnectedTurnIfNeeded(roomCode);
     } else {
-      markPlayerDisconnected(room.state, meta.playerId);
+      markPlayerDisconnected(room.state, playerId);
       broadcastRoomState(roomCode);
+      scheduleDisconnectedTurnIfNeeded(roomCode);
+      clearDisconnectTimer(room, playerId);
+      const timer = setTimeout(() => {
+        const cur = rooms.get(roomCode);
+        if (!cur) return;
+        cur.disconnectTimers.delete(playerId);
+        if (cur.clients.has(playerId)) return;
+        leaveRoom(cur.state, playerId);
+        broadcastRoomState(roomCode);
+        scheduleBotTurnIfNeeded(roomCode);
+        scheduleDisconnectedTurnIfNeeded(roomCode);
+        scheduleCleanupIfEmpty(roomCode);
+      }, disconnectGraceMs);
+      if (typeof timer.unref === 'function') timer.unref();
+      room.disconnectTimers.set(playerId, timer);
     }
     scheduleCleanupIfEmpty(roomCode);
   }
@@ -316,7 +402,14 @@ export function createPokerServer(options = {}) {
       meta.playerId = token;
       const roomCode = generateRoomCode(rooms);
       const state = createRoomState(roomCode, token, String(msg.name || '玩家'), msg.config || undefined);
-      rooms.set(roomCode, { state, clients: new Map([[token, ws]]), botTimer: null, cleanupTimer: null });
+      rooms.set(roomCode, {
+        state,
+        clients: new Map([[token, ws]]),
+        botTimer: null,
+        turnTimeoutTimer: null,
+        disconnectTimers: new Map(),
+        cleanupTimer: null,
+      });
       meta.roomCode = roomCode;
       safeSend(ws, { type: 'IDENTITY', playerId: token, roomCode });
       broadcastRoomState(roomCode);
@@ -346,11 +439,13 @@ export function createPokerServer(options = {}) {
         } catch {}
       }
       room.clients.set(token, ws);
+      clearDisconnectTimer(room, token);
       meta.roomCode = code;
       joinRoom(room.state, token, String(msg.name || '玩家'));
       safeSend(ws, { type: 'IDENTITY', playerId: token, roomCode: code });
       broadcastRoomState(code);
       scheduleBotTurnIfNeeded(code);
+      scheduleDisconnectedTurnIfNeeded(code);
       return;
     }
 
@@ -392,6 +487,22 @@ export function createPokerServer(options = {}) {
       case 'REMOVE_BOT':
         res = removeBot(state, pid, Number(msg.seatIndex));
         break;
+      case 'KICK_PLAYER': {
+        res = kickPlayer(state, pid, Number(msg.seatIndex));
+        if (res.ok && res.data && !res.data.isBot) {
+          const targetId = res.data.kickedPlayerId;
+          clearDisconnectTimer(room, targetId);
+          const targetWs = room.clients.get(targetId);
+          if (targetWs) {
+            room.clients.delete(targetId);
+            const tMeta = socketMeta.get(targetWs);
+            if (tMeta) tMeta.roomCode = null;
+            safeSend(targetWs, { type: 'ERROR', error: '你已被房主移出房间' });
+            safeSend(targetWs, { type: 'LEFT_ROOM' });
+          }
+        }
+        break;
+      }
       case 'UPDATE_CONFIG':
         res = updateConfig(state, pid, msg.config || {});
         break;
@@ -459,6 +570,7 @@ export function createPokerServer(options = {}) {
     emitSideEffects(roomCode, res.effects);
     broadcastRoomState(roomCode);
     scheduleBotTurnIfNeeded(roomCode);
+    scheduleDisconnectedTurnIfNeeded(roomCode);
   }
 
   // HTTP server: static files + health + public room list
@@ -563,8 +675,7 @@ export function createPokerServer(options = {}) {
     close() {
       clearInterval(heartbeat);
       for (const room of rooms.values()) {
-        clearBotTimer(room);
-        if (room.cleanupTimer) clearTimeout(room.cleanupTimer);
+        clearAllRoomTimers(room);
       }
       rooms.clear();
       return new Promise((resolve) => {

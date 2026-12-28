@@ -73,6 +73,9 @@ export function App() {
   const hasViewRef = useRef(false);
   const hasSelfSeatRef = useRef(false);
   const prevHostRef = useRef<{ roomCode: string; hostPlayerId: string } | null>(null);
+  const wasDisconnectedInRoomRef = useRef(false);
+  const isLocalRef = useRef(false);
+  const introActiveRef = useRef(false);
 
   const clearIntroTimers = useCallback(() => {
     introTimersRef.current.forEach((id) => window.clearTimeout(id));
@@ -99,8 +102,12 @@ export function App() {
       if (msg.type === 'ROOM_LIST') {
         setRooms(msg.rooms);
       } else if (msg.type === 'ROOM_STATE') {
+        const wasEmpty = !hasViewRef.current;
         setLobbyError(null);
         setView(msg.view);
+        if (wasEmpty && !isLocalRef.current && !introActiveRef.current && msg.view.roomCode !== 'LOCAL') {
+          showToast(`已自动连回房间 ${msg.view.roomCode}`);
+        }
       } else if (msg.type === 'TWITCH') {
         sceneRef.current?.triggerTwitch(
           msg.twitch.seatIndex,
@@ -169,6 +176,27 @@ export function App() {
       wsClient.disconnect();
     };
   }, [clearIntroTimers, handleServerMsg]);
+
+  useEffect(() => {
+    isLocalRef.current = isLocal;
+  }, [isLocal]);
+
+  useEffect(() => {
+    introActiveRef.current = introPhase !== null;
+  }, [introPhase]);
+
+  useEffect(() => {
+    if (view && !isLocal) {
+      if (!connected) {
+        wasDisconnectedInRoomRef.current = true;
+      } else if (wasDisconnectedInRoomRef.current) {
+        wasDisconnectedInRoomRef.current = false;
+        showToast('网络已恢复，已自动连回房间！');
+      }
+    } else {
+      wasDisconnectedInRoomRef.current = false;
+    }
+  }, [connected, isLocal, view, showToast]);
 
   useEffect(() => {
     hasViewRef.current = Boolean(view);
@@ -507,6 +535,19 @@ export function App() {
             onLeaveRoom={handleRequestLeaveRoom}
           />
 
+          {!isLocal && !connected && (
+            <div className="reconnect-banner" role="alert">
+              <span>网络已断开，正在自动重连回原座位…</span>
+              <button
+                type="button"
+                className="btn btn-gold btn-xs"
+                onClick={() => wsClientRef.current?.reconnectNow()}
+              >
+                立即重连
+              </button>
+            </div>
+          )}
+
           {selfSeat && !isBlindMode && view.street !== 'GAME_OVER' && (
             <div className="touch-look-bar">
               <button
@@ -707,7 +748,16 @@ export function App() {
           )}
 
           {showScoreboard && (
-            <ScoreboardModal view={view} onClose={() => setShowScoreboard(false)} />
+            <ScoreboardModal
+              view={view}
+              onKickSeat={
+                view.isHost
+                  ? (seatIndex) =>
+                      activeClientRef.current?.send({ type: 'KICK_PLAYER', seatIndex })
+                  : undefined
+              }
+              onClose={() => setShowScoreboard(false)}
+            />
           )}
         </div>
       )}

@@ -24,6 +24,7 @@ import {
   exchangeBodyPartForChips,
   handleBetAction,
   joinRoom,
+  kickPlayer,
   leaveRoom,
   markPlayerDisconnected,
   redeemBodyPart,
@@ -36,6 +37,7 @@ import {
   startCheatBribe,
   startCheatSwap,
   startGame,
+  startNextHand,
   toggleReady,
 } from '../pokerEngine.js';
 import type { Card } from '../types.js';
@@ -411,5 +413,107 @@ describe('pokerEngine lifecycle, dealing-only bribe, objection, and beheading', 
     expect(startGame(st, 'p1', Math.random, true).ok).toBe(true);
     expect(st.street).toBe('PREFLOP');
     expect(st.seats[1]?.ready).toBe(true);
+  });
+
+  it('cleans up streetBet and cheat sessions on settlement, rotates cleanly into next hand, and handles short-stack blind all-in', () => {
+    const st = createRoomState('SETL', 'p1', 'Host');
+    joinRoom(st, 'p2', 'Guest');
+    sitDown(st, 'p1', 0);
+    sitDown(st, 'p2', 1);
+    toggleReady(st, 'p1', true);
+    toggleReady(st, 'p2', true);
+    expect(startGame(st, 'p1', () => 0.4).ok).toBe(true);
+    const totalChips = st.seats[0]!.chips + st.seats[1]!.chips + st.pot;
+    const prevDealer = st.dealerSeatIndex;
+
+    // Open a swap session + cheat flag + peek info, then resolve via all-in showdown
+    startCheatSwap(st, 'p1', 0);
+    st.seats[1]!.peekInfo = { kind: 'COMMUNITY', description: 'test', card: st.deck[0] };
+    st.seats[1]!.bribeSpecifyPending = true;
+    const firstId = st.seats[st.currentTurnSeatIndex!]!.playerId;
+    const secondId = firstId === 'p1' ? 'p2' : 'p1';
+    handleBetAction(st, firstId, 'CALL');
+    handleBetAction(st, secondId, 'CHECK');
+    // Check through flop, turn, and river to reach SHOWDOWN with both surviving
+    while (st.street !== 'SHOWDOWN' && st.street !== 'GAME_OVER') {
+      const actor = st.seats[st.currentTurnSeatIndex!]!.playerId;
+      handleBetAction(st, actor, 'CHECK');
+    }
+
+    expect(st.street).toBe('SHOWDOWN');
+    expect(st.pot).toBe(0);
+    expect(st.deadPotContribution).toBe(0);
+    expect(st.currentBet).toBe(0);
+    expect(st.currentTurnSeatIndex).toBeNull();
+    expect(st.riggedCommunityQueue).toHaveLength(0);
+    for (const s of [st.seats[0]!, st.seats[1]!]) {
+      expect(s.streetBet).toBe(0);
+      expect(s.actedThisStreet).toBe(false);
+      expect(s.cheatedThisStreet).toBe(false);
+      expect(s.activeSwapSession).toBeNull();
+      expect(s.activeBribeSession).toBeNull();
+      expect(s.bribeSpecifyPending).toBe(false);
+      expect(s.peekInfo).toBeNull();
+    }
+    expect(st.seats[0]!.chips + st.seats[1]!.chips).toBe(totalChips);
+
+    // If both survive, next hand resets communityCards & rotates dealer cleanly
+    if (st.seats[0]!.chips > 0 && st.seats[1]!.chips > 0) {
+      expect(startNextHand(st, 'p1', () => 0.5).ok).toBe(true);
+      expect(st.communityCards).toHaveLength(0);
+      expect(st.lastShowdown).toBeNull();
+      expect(st.dealerSeatIndex).not.toBe(prevDealer);
+      assertDeckInvariant(st.deck, [st.seats[0]!.holeCards, st.seats[1]!.holeCards], st.communityCards);
+    }
+
+    // Short-stack blind all-in auto-settles without hanging on an empty preflop turn
+    const ss = createRoomState('SHRT', 'p1', 'Host');
+    joinRoom(ss, 'p2', 'Short');
+    sitDown(ss, 'p1', 0);
+    sitDown(ss, 'p2', 1);
+    ss.seats[0]!.chips = 1000;
+    ss.seats[1]!.chips = ss.config.smallBlind;
+    toggleReady(ss, 'p1', true);
+    toggleReady(ss, 'p2', true);
+    const shortTotal = 1000 + ss.config.smallBlind;
+    expect(startGame(ss, 'p1', () => 0.2).ok).toBe(true);
+    expect(['SHOWDOWN', 'GAME_OVER']).toContain(ss.street);
+    expect(ss.pot).toBe(0);
+    expect(ss.seats[0]!.chips + ss.seats[1]!.chips).toBe(shortTotal);
+  });
+
+  it('allows host to kick players/AI and preserves dead-money chips in the pot', () => {
+    const st = createRoomState('KICK', 'p1', 'Host');
+    joinRoom(st, 'p2', 'P2');
+    joinRoom(st, 'p3', 'P3');
+    sitDown(st, 'p1', 0);
+    sitDown(st, 'p2', 1);
+    sitDown(st, 'p3', 2);
+    toggleReady(st, 'p1', true);
+    toggleReady(st, 'p2', true);
+    toggleReady(st, 'p3', true);
+    startGame(st, 'p1', () => 0.3);
+
+    // Non-host and self-kick rejected
+    expect(kickPlayer(st, 'p2', 0).ok).toBe(false);
+    expect(kickPlayer(st, 'p1', 0).ok).toBe(false);
+
+    // Kick p2 after p2 has contributed blinds/chips
+    const totalBefore = st.seats[0]!.chips + st.seats[1]!.chips + st.seats[2]!.chips + st.pot;
+    const p2Lost = st.seats[1]!.totalContribution;
+    const p2ChipsLeft = st.seats[1]!.chips;
+    expect(kickPlayer(st, 'p1', 1).ok).toBe(true);
+    expect(st.seats[1]).toBeNull();
+    expect(st.deadPotContribution).toBe(p2Lost);
+
+    // Finish hand and verify chip conservation (remaining players receive dead money)
+    for (let step = 0; step < 30 && st.street !== 'SHOWDOWN' && st.street !== 'GAME_OVER'; step++) {
+      const actorSeat = st.seats[st.currentTurnSeatIndex!]!;
+      const needCall = st.currentBet > actorSeat.streetBet;
+      handleBetAction(st, actorSeat.playerId, needCall ? 'CALL' : 'CHECK');
+    }
+    expect(st.street).toBe('SHOWDOWN');
+    expect(st.deadPotContribution).toBe(0);
+    expect(st.seats[0]!.chips + st.seats[2]!.chips).toBe(totalBefore - p2ChipsLeft);
   });
 });

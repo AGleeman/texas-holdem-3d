@@ -106,6 +106,9 @@ export class StickmanRig {
   private baseBodyX = 0;
   private betPushRemaining = 0;
   private betPushDuration = 0.42;
+  private dealRemaining = 0;
+  private dealDuration = 0.6;
+  private dealFlicks = 3;
   private nodRemaining = 0;
   private flyingPieces: FlyingPiece[] = [];
   private baseAccentMat: THREE.MeshStandardMaterial;
@@ -242,6 +245,18 @@ export class StickmanRig {
     const lPalm = new THREE.Mesh(new THREE.SphereGeometry(0.065, 10, 10), stickMat);
     lPalm.position.set(0.1, -0.32, 0.38);
     this.leftHandGroup.add(lArm, lPalm);
+    if (isDealer) {
+      const deckSideMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.6 });
+      const deckTopMat = new THREE.MeshStandardMaterial({ map: getCardBackTexture(), roughness: 0.45 });
+      const deckMesh = new THREE.Mesh(
+        new THREE.BoxGeometry(0.14, 0.06, 0.19),
+        [deckSideMat, deckSideMat, deckTopMat, deckTopMat, deckSideMat, deckSideMat]
+      );
+      deckMesh.position.set(0.11, -0.3, 0.42);
+      deckMesh.rotation.set(0.1, 0.15, 0);
+      deckMesh.castShadow = true;
+      this.leftHandGroup.add(deckMesh);
+    }
     this.leftArmStub.position.set(0.04, -0.02, 0.04);
     this.leftArmStub.visible = false;
     this.leftArmPivot.add(this.leftHandGroup, this.leftArmStub);
@@ -382,6 +397,13 @@ export class StickmanRig {
     if (this.dead) return;
     this.betPushDuration = Math.max(0.2, durationSec);
     this.betPushRemaining = this.betPushDuration;
+  }
+
+  public triggerDealMotion(cardCount = 3): void {
+    if (this.dead) return;
+    this.dealFlicks = Math.max(1, Math.min(8, cardCount));
+    this.dealDuration = Math.min(1.5, this.dealFlicks * 0.16);
+    this.dealRemaining = this.dealDuration;
   }
 
   public playPopOffAnimation(partKey: BodyPartKey | 'head'): void {
@@ -573,6 +595,21 @@ export class StickmanRig {
         } else {
           this.bodyPivot.rotation.x += push * 0.12;
         }
+      }
+
+      // Dealer dealing motion: left hand holds deck steady, right hand sweeps & flicks cards
+      if (this.dealRemaining > 0) {
+        this.dealRemaining = Math.max(0, this.dealRemaining - dt);
+        const overall = 1 - this.dealRemaining / this.dealDuration;
+        const cycle = (overall * this.dealFlicks) % 1;
+        const flick = Math.sin(cycle * Math.PI);
+        this.bodyPivot.rotation.x += Math.sin(overall * Math.PI) * 0.09;
+        this.leftArmPivot.rotation.x -= Math.sin(overall * Math.PI) * 0.2;
+        this.rightArmPivot.rotation.x -= flick * 0.56;
+        this.rightArmPivot.rotation.y = Math.sin(overall * Math.PI * 2) * 0.38;
+        this.rightArmPivot.rotation.z = -flick * 0.22;
+      } else {
+        this.rightArmPivot.rotation.y = 0;
       }
 
       // Dealer subtle nod on successful bribe
