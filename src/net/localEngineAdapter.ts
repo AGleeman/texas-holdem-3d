@@ -197,7 +197,7 @@ export class LocalGameClient implements GameTransport {
         res = rebuyChips(st, pid);
         break;
       case 'START_GAME':
-        res = startGame(st, pid);
+        res = startGame(st, pid, Math.random, Boolean(payload.force));
         break;
       case 'NEXT_HAND':
         res = startNextHand(st, pid);

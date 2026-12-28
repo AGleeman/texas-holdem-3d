@@ -35,6 +35,10 @@ export const PlayerStatusStrip: React.FC<PlayerStatusStripProps> = ({
   onLeaveRoom,
 }) => {
   const selfSeat = view.seats.find((s) => s?.isSelf) ?? null;
+  const hostName =
+    view.members.find((m) => m.playerId === view.hostPlayerId)?.name ||
+    view.seats.find((s) => s?.playerId === view.hostPlayerId)?.name ||
+    '';
   // Single-eye blackout must NOT hide community cards; only total blindness switches to subtitle-only mode
   const hideTopCommunityCards = selfSeat?.visionState === 'blind';
 
@@ -60,6 +64,13 @@ export const PlayerStatusStrip: React.FC<PlayerStatusStripProps> = ({
           底池 <strong className="gold-text">{view.pot}</strong>
         </div>
         <div className="hud-chip">{STREET_LABEL[view.street] || view.street}</div>
+        {view.isHost ? (
+          <span className="host-pill">房主</span>
+        ) : (
+          !isLocal && hostName && (
+            <span className="host-pill host-pill-other hide-sm">房主：{hostName}</span>
+          )
+        )}
       </div>
 
       {view.street !== 'WAITING' && !hideTopCommunityCards && (

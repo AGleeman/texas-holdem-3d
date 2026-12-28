@@ -70,6 +70,7 @@ export const ScoreboardModal: React.FC<ScoreboardModalProps> = ({ view, onClose 
                     <td className="col-num">#{p.seatIndex + 1}</td>
                     <td className="col-name">
                       {p.name}
+                      {p.playerId === view.hostPlayerId && <span className="host-tag">房主</span>}
                       {p.isSelf && <span className="self-tag">我</span>}
                       {p.isBot && <span className="bot-tag">AI</span>}
                     </td>

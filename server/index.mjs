@@ -117,6 +117,7 @@ export function createPokerServer(options = {}) {
   function listPublicRooms() {
     const out = [];
     for (const [code, entry] of rooms.entries()) {
+      if (entry.clients.size === 0) continue;
       const seated = getOccupiedSeats(entry.state);
       out.push({
         roomCode: code,
@@ -398,7 +399,7 @@ export function createPokerServer(options = {}) {
         res = rebuyChips(state, pid);
         break;
       case 'START_GAME':
-        res = startGame(state, pid);
+        res = startGame(state, pid, Math.random, Boolean(msg.force));
         break;
       case 'NEXT_HAND':
         res = startNextHand(state, pid);

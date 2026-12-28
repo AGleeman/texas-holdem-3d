@@ -25,6 +25,7 @@ import {
   handleBetAction,
   joinRoom,
   leaveRoom,
+  markPlayerDisconnected,
   redeemBodyPart,
   resetGame,
   resolveCheatBribe,
@@ -363,5 +364,52 @@ describe('pokerEngine lifecycle, dealing-only bribe, objection, and beheading', 
     // Leaving the room still vacates the seat cleanly
     expect(leaveRoom(st, 'p1').ok).toBe(true);
     expect(st.seats[4]).toBeNull();
+  });
+
+  it('automatically hands over host on leave, disconnect, and re-entry into an empty room', () => {
+    const st = createRoomState('HOST', 'p1', 'Host');
+    joinRoom(st, 'p2', 'P2');
+    joinRoom(st, 'p3', 'P3');
+    joinRoom(st, 'pDead', 'DeadGuy');
+
+    // pDead sits at seat 0 but is dead; p2 sits at seat 2 alive; p3 stays unseated
+    sitDown(st, 'p1', 4);
+    sitDown(st, 'pDead', 0);
+    st.seats[0]!.dead = true;
+    sitDown(st, 'p2', 2);
+
+    // Host leaves -> prefers alive seated lowest seatIndex (p2 over pDead & unseated p3)
+    leaveRoom(st, 'p1');
+    expect(st.hostPlayerId).toBe('p2');
+
+    // New host disconnects -> next priority is connected seated (pDead before unseated p3)
+    markPlayerDisconnected(st, 'p2');
+    expect(st.hostPlayerId).toBe('pDead');
+
+    // pDead leaves -> hands over to remaining connected unseated human (p3)
+    leaveRoom(st, 'pDead');
+    expect(st.hostPlayerId).toBe('p3');
+
+    // Everyone leaves, then a brand-new player joins -> automatically becomes host
+    leaveRoom(st, 'p3');
+    leaveRoom(st, 'p2');
+    expect(st.hostPlayerId).toBe('');
+    joinRoom(st, 'p4', 'NewHost');
+    expect(st.hostPlayerId).toBe('p4');
+  });
+
+  it('requires force flag to start game when players are not ready', () => {
+    const st = createRoomState('FRCE', 'p1', 'Host');
+    joinRoom(st, 'p2', 'Guest');
+    sitDown(st, 'p1', 0);
+    sitDown(st, 'p2', 1);
+    toggleReady(st, 'p1', true);
+
+    expect(startGame(st, 'p1').ok).toBe(false);
+    expect(st.street).toBe('WAITING');
+
+    expect(startGame(st, 'p1', Math.random, true).ok).toBe(true);
+    expect(st.street).toBe('PREFLOP');
+    expect(st.seats[1]?.ready).toBe(true);
   });
 });

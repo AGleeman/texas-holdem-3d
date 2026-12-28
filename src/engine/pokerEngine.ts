@@ -30,6 +30,7 @@ import type {
   ClientRoomView,
   ClientSeatView,
   EngineResult,
+  LobbyMember,
   ObjectionResultEvent,
   PotSlice,
   RoomConfig,
@@ -168,6 +169,52 @@ function isHandInProgress(state: RoomState): boolean {
   return state.street !== 'WAITING' && state.street !== 'SHOWDOWN' && state.street !== 'GAME_OVER';
 }
 
+function ensureValidHost(state: RoomState): string | null {
+  const members = Object.values(state.members);
+  if (members.length === 0) {
+    state.hostPlayerId = '';
+    return null;
+  }
+
+  const prevHostId = state.hostPlayerId;
+  const current = prevHostId ? state.members[prevHostId] : undefined;
+  if (current && current.connected) {
+    return null;
+  }
+
+  const connected = members.filter((m) => m.connected);
+  let nextHost: LobbyMember | undefined;
+
+  if (connected.length > 0) {
+    const aliveSeated = connected
+      .map((m) => ({ member: m, seat: findPlayerSeat(state, m.playerId) }))
+      .filter((x): x is { member: LobbyMember; seat: SeatPlayer } => x.seat !== null && !x.seat.dead)
+      .sort((a, b) => a.seat.seatIndex - b.seat.seatIndex);
+    if (aliveSeated.length > 0) {
+      nextHost = aliveSeated[0].member;
+    } else {
+      const anySeated = connected
+        .map((m) => ({ member: m, seat: findPlayerSeat(state, m.playerId) }))
+        .filter((x): x is { member: LobbyMember; seat: SeatPlayer } => x.seat !== null)
+        .sort((a, b) => a.seat.seatIndex - b.seat.seatIndex);
+      nextHost = anySeated.length > 0 ? anySeated[0].member : connected[0];
+    }
+  } else {
+    nextHost = current ?? members[0];
+  }
+
+  if (nextHost && nextHost.playerId !== prevHostId) {
+    state.hostPlayerId = nextHost.playerId;
+    if (prevHostId) {
+      appendLog(state, `原房主已离开，${nextHost.name} 自动接任新房主`);
+    } else {
+      appendLog(state, `${nextHost.name} 成为房主`);
+    }
+    return nextHost.playerId;
+  }
+  return null;
+}
+
 export function joinRoom(state: RoomState, playerId: string, name: string): EngineResult {
   const cleanName = sanitizeName(name);
   const existing = state.members[playerId];
@@ -179,6 +226,7 @@ export function joinRoom(state: RoomState, playerId: string, name: string): Engi
       seat.connected = true;
       seat.name = existing.name;
     }
+    ensureValidHost(state);
     state.updatedAt = Date.now();
     return { ok: true };
   }
@@ -189,6 +237,7 @@ export function joinRoom(state: RoomState, playerId: string, name: string): Engi
     seatIndex: null,
   };
   appendLog(state, `${cleanName} 进入了房间`);
+  ensureValidHost(state);
   return { ok: true };
 }
 
@@ -197,6 +246,7 @@ export function markPlayerDisconnected(state: RoomState, playerId: string): void
   if (member) member.connected = false;
   const seat = findPlayerSeat(state, playerId);
   if (seat) seat.connected = false;
+  ensureValidHost(state);
   state.updatedAt = Date.now();
 }
 
@@ -208,14 +258,8 @@ export function leaveRoom(state: RoomState, playerId: string): EngineResult {
   const member = state.members[playerId];
   const name = member?.name ?? '玩家';
   delete state.members[playerId];
-  if (state.hostPlayerId === playerId) {
-    const nextHuman = Object.values(state.members).find((m) => m.connected) ?? Object.values(state.members)[0];
-    if (nextHuman) {
-      state.hostPlayerId = nextHuman.playerId;
-      appendLog(state, `${nextHuman.name} 成为新房主`);
-    }
-  }
   appendLog(state, `${name} 离开了房间`);
+  ensureValidHost(state);
   return { ok: true };
 }
 
@@ -429,7 +473,8 @@ export function rebuyChips(state: RoomState, playerId: string): EngineResult {
 export function startGame(
   state: RoomState,
   requesterId: string,
-  rng: () => number = Math.random
+  rng: () => number = Math.random,
+  force = false
 ): EngineResult {
   if (requesterId !== state.hostPlayerId) {
     return { ok: false, error: '只有房主可以开始游戏' };
@@ -446,10 +491,17 @@ export function startGame(
   }
   const unready = seated.filter((p) => !p.ready && !p.isBot);
   if (unready.length > 0) {
-    return {
-      ok: false,
-      error: `还有玩家未准备：${unready.map((p) => `${seatLabel(p.seatIndex)} ${p.name}`).join('、')}`,
-    };
+    const names = unready.map((p) => `${seatLabel(p.seatIndex)} ${p.name}`).join('、');
+    if (!force) {
+      return {
+        ok: false,
+        error: `还有玩家未准备：${names}`,
+      };
+    }
+    for (const p of unready) {
+      p.ready = true;
+    }
+    appendLog(state, `房主强行开启对局（未准备玩家已自动就绪：${names}）`);
   }
   return beginNewHand(state, rng);
 }

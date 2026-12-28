@@ -614,7 +614,8 @@ export class PokerTableScene {
       ? `缺：${missingKeys.map((k) => BODY_PART_LABELS[k]).join(' ')}`
       : '部位完好 (7/7)';
 
-    const key = `${seat.name}|${seat.chips}|${statusTag}|${partsLine}|${seat.isTurn}|${seat.isDealer}|${seat.folded}|${seat.dead}|${seat.beheaded}`;
+    const isHost = seat.playerId === this.currentView?.hostPlayerId;
+    const key = `${seat.name}|${seat.chips}|${statusTag}|${partsLine}|${seat.isTurn}|${seat.isDealer}|${isHost}|${seat.folded}|${seat.dead}|${seat.beheaded}`;
     if (node.lastPlateKey !== key) {
       node.lastPlateKey = key;
       const old = node.nameSprite.material.map;
@@ -623,7 +624,7 @@ export class PokerTableScene {
       node.nameSprite.material.map = createNameplateTexture(
         [
           {
-            text: `#${node.index + 1} ${seat.name}${seat.isDealer ? ' [庄]' : ''}`,
+            text: `#${node.index + 1} ${seat.name}${isHost ? ' [房主]' : ''}${seat.isDealer ? ' [庄]' : ''}`,
             color: titleColor,
             font: 'bold 36px "Microsoft YaHei", sans-serif',
           },

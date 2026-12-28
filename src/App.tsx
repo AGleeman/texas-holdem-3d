@@ -72,6 +72,7 @@ export function App() {
   const pendingWalkInRef = useRef(false);
   const hasViewRef = useRef(false);
   const hasSelfSeatRef = useRef(false);
+  const prevHostRef = useRef<{ roomCode: string; hostPlayerId: string } | null>(null);
 
   const clearIntroTimers = useCallback(() => {
     introTimersRef.current.forEach((id) => window.clearTimeout(id));
@@ -172,7 +173,30 @@ export function App() {
   useEffect(() => {
     hasViewRef.current = Boolean(view);
     hasSelfSeatRef.current = Boolean(view?.seats.some((s) => s?.isSelf));
-  }, [view]);
+    if (!view) {
+      prevHostRef.current = null;
+      return;
+    }
+    const prev = prevHostRef.current;
+    if (
+      prev &&
+      prev.roomCode === view.roomCode &&
+      prev.hostPlayerId &&
+      view.hostPlayerId &&
+      prev.hostPlayerId !== view.hostPlayerId
+    ) {
+      if (view.isHost) {
+        showToast('原房主已离场，你已自动成为新房主！');
+      } else {
+        const nextName =
+          view.members.find((m) => m.playerId === view.hostPlayerId)?.name ||
+          view.seats.find((s) => s?.playerId === view.hostPlayerId)?.name ||
+          '新玩家';
+        showToast(`原房主已离场，${nextName} 已自动接任房主`);
+      }
+    }
+    prevHostRef.current = { roomCode: view.roomCode, hostPlayerId: view.hostPlayerId };
+  }, [view, showToast]);
 
   useEffect(() => {
     if (!autoSeatPending || !view) return;
@@ -523,7 +547,7 @@ export function App() {
           <ActionBar
             view={view}
             onToggleReady={() => activeClientRef.current?.send({ type: 'TOGGLE_READY' })}
-            onStartGame={() => activeClientRef.current?.send({ type: 'START_GAME' })}
+            onStartGame={(force) => activeClientRef.current?.send({ type: 'START_GAME', force: Boolean(force) })}
             onNextHand={() => activeClientRef.current?.send({ type: 'NEXT_HAND' })}
             onAddBot={() => activeClientRef.current?.send({ type: 'ADD_BOT' })}
             onRemoveLastBot={() => {

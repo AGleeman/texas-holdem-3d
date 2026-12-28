@@ -138,4 +138,54 @@ describe('WebSocket authoritative poker server', () => {
       await c2.close();
     }
   });
+
+  it('automatically transfers host privileges when the host leaves or disconnects', async () => {
+    srv = createPokerServer({ port: 0, host: '127.0.0.1', botDelayMinMs: 20, botDelayMaxMs: 40 });
+    const addr = await srv.listen();
+    const port = typeof addr === 'object' && addr ? addr.port : 3001;
+
+    const c1 = await openClient(port);
+    const c2 = await openClient(port);
+
+    try {
+      const id1Promise = c1.waitFor((m) => m.type === 'IDENTITY', 'c1 IDENTITY');
+      c1.send({ type: 'CREATE_ROOM', name: 'HostA' });
+      const id1 = await id1Promise;
+      const roomCode = id1.roomCode;
+
+      const id2Promise = c2.waitFor((m) => m.type === 'IDENTITY', 'c2 IDENTITY');
+      c2.send({ type: 'JOIN_ROOM', roomCode, name: 'PlayerB' });
+      await id2Promise;
+
+      c1.send({ type: 'SIT_DOWN', seatIndex: 0 });
+      c2.send({ type: 'SIT_DOWN', seatIndex: 1 });
+      await c2.waitFor(
+        (m) => m.type === 'ROOM_STATE' && Boolean(m.view.seats[0] && m.view.seats[1]),
+        'both seated'
+      );
+
+      // Host leaves -> c2 immediately becomes host
+      c1.send({ type: 'LEAVE_ROOM' });
+      const handoverState = await c2.waitFor(
+        (m) => m.type === 'ROOM_STATE' && m.view.isHost === true,
+        'c2 becomes host'
+      );
+      expect(handoverState.view.hostPlayerId).toBe(handoverState.view.selfPlayerId);
+
+      // New host can execute host-only ADD_BOT command and force-start without readying up
+      c2.send({ type: 'ADD_BOT' });
+      await c2.waitFor(
+        (m) => m.type === 'ROOM_STATE' && m.view.seats.some((s: any) => s && s.isBot),
+        'new host added bot'
+      );
+      c2.send({ type: 'START_GAME', force: true });
+      await c2.waitFor(
+        (m) => m.type === 'ROOM_STATE' && m.view.street === 'PREFLOP',
+        'new host force-started game'
+      );
+    } finally {
+      await c1.close();
+      await c2.close();
+    }
+  });
 });

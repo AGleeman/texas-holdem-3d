@@ -5,7 +5,7 @@ import { Card2D } from './Card2D.js';
 interface ActionBarProps {
   view: ClientRoomView;
   onToggleReady: () => void;
-  onStartGame: () => void;
+  onStartGame: (force?: boolean) => void;
   onNextHand: () => void;
   onAddBot: () => void;
   onRemoveLastBot: () => void;
@@ -39,7 +39,10 @@ export const ActionBar: React.FC<ActionBarProps> = ({
   const seatedPlayers = view.seats.filter((s) => s !== null);
   const alivePlayers = seatedPlayers.filter((s) => !s?.dead);
   const botCount = seatedPlayers.filter((s) => s?.isBot).length;
+  const eligibleSeated = seatedPlayers.filter((s) => s !== null && !s.dead && s.chips > 0);
+  const unreadyHumans = eligibleSeated.filter((s) => s !== null && !s.isBot && !s.ready);
   const [showHostSettings, setShowHostSettings] = useState(false);
+  const [showForceStartModal, setShowForceStartModal] = useState(false);
 
   const toCall = selfSeat ? Math.max(0, view.currentBet - selfSeat.streetBet) : 0;
   const minRaiseTo = view.currentBet + view.minRaise;
@@ -54,6 +57,20 @@ export const ActionBar: React.FC<ActionBarProps> = ({
   const isShowdown = view.street === 'SHOWDOWN';
   const isGameOver = view.street === 'GAME_OVER';
   const isHandActive = !isWaiting && !isShowdown && !isGameOver;
+
+  useEffect(() => {
+    if (!isWaiting || unreadyHumans.length === 0) {
+      setShowForceStartModal(false);
+    }
+  }, [isWaiting, unreadyHumans.length]);
+
+  const handleStartClick = () => {
+    if (eligibleSeated.length >= 2 && unreadyHumans.length > 0) {
+      setShowForceStartModal(true);
+      return;
+    }
+    onStartGame(false);
+  };
   const isDead = Boolean(selfSeat?.dead);
   const isBlind = selfSeat?.visionState === 'blind';
   const isMyTurn = Boolean(selfSeat && !isDead && isHandActive && selfSeat.isTurn && !selfSeat.folded && !selfSeat.allIn);
@@ -194,7 +211,7 @@ export const ActionBar: React.FC<ActionBarProps> = ({
                 >
                   设置
                 </button>
-                <button className="btn btn-gold" onClick={onStartGame}>
+                <button className="btn btn-gold" onClick={handleStartClick}>
                   开始对局 ({seatedPlayers.length}人)
                 </button>
               </div>
@@ -410,6 +427,45 @@ export const ActionBar: React.FC<ActionBarProps> = ({
           </div>
         )}
       </div>
+
+      {showForceStartModal && (
+        <div className="modal-backdrop" onClick={() => setShowForceStartModal(false)}>
+          <div className="modal-card modal-sm" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h2>强行开启对局？</h2>
+              <button className="modal-close" onClick={() => setShowForceStartModal(false)}>×</button>
+            </div>
+            <p className="modal-desc">
+              以下玩家尚未点击「准备」：
+              <br />
+              <strong>
+                {unreadyHumans.map((p) => `#${p!.seatIndex + 1} ${p!.name}`).join('、')}
+              </strong>
+              <br />
+              确认后将把上述玩家自动置为就绪并立刻开局。
+            </p>
+            <div className="modal-footer">
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={() => setShowForceStartModal(false)}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="btn btn-gold"
+                onClick={() => {
+                  setShowForceStartModal(false);
+                  onStartGame(true);
+                }}
+              >
+                确认强行开启
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
