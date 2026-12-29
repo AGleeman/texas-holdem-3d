@@ -25,6 +25,7 @@ interface PlayerCareerStats {
   objectionsWon: number;
   beheadings: number;
   carryoverChips?: number;
+  walletCoins?: number;
   lastPlayedAt: number;
   recentSessions: RecentSessionItem[];
 }
@@ -55,8 +56,8 @@ interface HistoryModalProps {
 }
 
 const OUTCOME_LABEL: Record<RecentSessionItem['outcome'], { text: string; cls: string }> = {
-  escaped: { text: '盈利逃出', cls: 'alive-badge' },
-  soul_taken: { text: '灵魂被收走', cls: 'dead-badge' },
+  escaped: { text: '盈利离场', cls: 'alive-badge' },
+  soul_taken: { text: '麻袋带走', cls: 'dead-badge' },
   beheaded: { text: '被砍头', cls: 'dead-badge' },
 };
 
@@ -297,7 +298,7 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
             <div className="sync-section">
               <h3>方式二：合并重复账号（解决电脑端／手机端排行榜同名重复）</h3>
               <p className="modal-desc">
-                将另一台设备的旧专属 ID 合并到当前账号（<strong>{selfPlayerId}</strong>）。手数、胜场、盈亏、洗切、逃出／灵魂与最近对局记录会自动相加合并，旧 ID 从排行榜中移除。
+                将另一台设备的旧专属 ID 合并到当前账号（<strong>{selfPlayerId}</strong>）。手数、胜场、盈亏、洗切、赢家币、道具背包、盈利／麻袋与最近对局记录会自动相加合并，旧 ID 从排行榜中移除。
               </p>
               <form className="sync-inline-form" onSubmit={(e) => void handleMergeSubmit(e)}>
                 <input
@@ -345,7 +346,7 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
                   <strong>{stats.handsWon}/{stats.handsPlayed} ({winRate})</strong>
                 </div>
                 <div className="history-stat-card">
-                  <span className="stat-label">逃出 / 被收灵魂</span>
+                  <span className="stat-label">盈利离场 / 麻袋带走</span>
                   <strong>{stats.escapedAlive} / {stats.soulsClaimed}</strong>
                 </div>
                 <div className="history-stat-card">
@@ -364,6 +365,12 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
                   <div className="history-stat-card">
                     <span className="stat-label">可带入下局筹码</span>
                     <strong className="gold-text">+{stats.carryoverChips}</strong>
+                  </div>
+                )}
+                {(stats.walletCoins ?? 0) > 0 && (
+                  <div className="history-stat-card">
+                    <span className="stat-label">赢家币余额</span>
+                    <strong className="gold-text">{stats.walletCoins}</strong>
                   </div>
                 )}
               </div>
@@ -417,7 +424,7 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
                   <th>玩家</th>
                   <th>手数(胜)</th>
                   <th>场次</th>
-                  <th>逃/魂</th>
+                  <th>赢/袋</th>
                   <th>洗切</th>
                   <th>累计盈亏</th>
                 </tr>

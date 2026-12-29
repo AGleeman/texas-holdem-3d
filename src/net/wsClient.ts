@@ -4,7 +4,10 @@ import type {
   DealerNodEvent,
   ObjectionResultEvent,
   PartLossEvent,
+  PropThrowEvent,
+  SackKidnapEvent,
   TwitchEvent,
+  WaiterDeliveryEvent,
 } from '../engine/types.js';
 
 export interface PublicRoomSummary {
@@ -37,6 +40,9 @@ export type ServerMessage =
   | { type: 'OBJECTION_EVENT'; event: ObjectionResultEvent }
   | { type: 'DEALER_NOD'; nod: DealerNodEvent }
   | { type: 'PART_LOSS'; partLoss: PartLossEvent }
+  | { type: 'PROP_THROW'; event: PropThrowEvent }
+  | { type: 'WAITER_DELIVERY'; event: WaiterDeliveryEvent }
+  | { type: 'SACK_KIDNAP'; event: SackKidnapEvent }
   | { type: 'LEFT_ROOM' }
   | { type: 'ERROR'; error: string }
   | { type: 'PONG'; ts: number };

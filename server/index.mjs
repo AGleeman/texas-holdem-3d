@@ -16,6 +16,7 @@ import {
   closeExpiredRoom,
   countDealEligiblePlayers,
   createRoomState,
+  drinkTableDrink,
   exchangeBodyPartForChips,
   findPlayerSeat,
   getMaxCarryoverChips,
@@ -28,6 +29,7 @@ import {
   kickPlayer,
   leaveRoom,
   markPlayerDisconnected,
+  orderCocktail,
   rebuyChips,
   redeemBodyPart,
   removeBot,
@@ -35,6 +37,7 @@ import {
   resetRoomToWaiting,
   resolveCheatBribe,
   resolveCheatSwap,
+  serveFreeSpirit,
   sitDown,
   specifyBribeDeal,
   standUp,
@@ -44,7 +47,10 @@ import {
   startNextHand,
   toggleReady,
   updateConfig,
+  updatePlayerAppearance,
+  useTableProp,
 } from './dist-engine/pokerEngine.js';
+import { getPropItem } from './dist-engine/items.js';
 import { decideBotAction, maybeBotCheatOrObject } from './dist-engine/botAi.js';
 import { createStatsStore } from './statsStore.mjs';
 import { createAdminStore, DEFAULT_ADMIN_PASSWORD } from './adminStore.mjs';
@@ -353,6 +359,12 @@ export function createPokerServer(options = {}) {
     }
     if (effects.partLoss) {
       broadcastEvent(roomCode, { type: 'PART_LOSS', partLoss: effects.partLoss });
+    }
+    if (effects.propThrow) {
+      broadcastEvent(roomCode, { type: 'PROP_THROW', event: effects.propThrow });
+    }
+    if (effects.waiterDelivery) {
+      broadcastEvent(roomCode, { type: 'WAITER_DELIVERY', event: effects.waiterDelivery });
     }
   }
 
@@ -735,6 +747,29 @@ export function createPokerServer(options = {}) {
     resetRoomToWaiting(st);
   }
 
+  function maybeBroadcastSackKidnap(room, roomCode, playerId) {
+    const seat = findPlayerSeat(room.state, playerId);
+    if (!seat || seat.isBot) return;
+    const netProfit = (seat.chips || 0) - ((seat.initialChips || 0) + (seat.exchangedChips || 0));
+    const actuallyPlayed =
+      (seat.handsParticipated || 0) > 0 ||
+      netProfit < 0 ||
+      (seat.exchangedChips || 0) > 0 ||
+      seat.dead;
+    if (actuallyPlayed && (netProfit < 0 || seat.dead || seat.beheaded)) {
+      broadcastEvent(roomCode, {
+        type: 'SACK_KIDNAP',
+        event: {
+          eventId: `kidnap-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+          seatIndex: seat.seatIndex,
+          playerName: seat.name,
+          netProfit,
+          timestamp: Date.now(),
+        },
+      });
+    }
+  }
+
   function detachSocketFromRoom(ws, permanentLeave) {
     const meta = socketMeta.get(ws);
     if (!meta || !meta.roomCode) return;
@@ -750,6 +785,7 @@ export function createPokerServer(options = {}) {
       clearDisconnectTimer(room, playerId);
       recordHandIfSettled(room);
       recordSeatSessionBeforeExit(room, playerId);
+      maybeBroadcastSackKidnap(room, roomCode, playerId);
       leaveRoom(room.state, playerId);
       resetEmptyTimedRoomToWaiting(room);
       broadcastRoomState(roomCode);
@@ -770,6 +806,7 @@ export function createPokerServer(options = {}) {
         if (cur.clients.has(playerId)) return;
         recordHandIfSettled(cur);
         recordSeatSessionBeforeExit(cur, playerId);
+        maybeBroadcastSackKidnap(cur, roomCode, playerId);
         leaveRoom(cur.state, playerId);
         resetEmptyTimedRoomToWaiting(cur);
         broadcastRoomState(roomCode);
@@ -916,6 +953,14 @@ export function createPokerServer(options = {}) {
         res = sitDown(state, pid, seatIdx, bonus);
         if (!res.ok && bonus > 0) {
           statsStore.refundCarryoverChips(pid, bonus);
+        } else if (res.ok && statsStore.consumePendingFreeSpirit(pid)) {
+          const spiritRes = serveFreeSpirit(state, pid);
+          if (spiritRes.ok && spiritRes.effects?.waiterDelivery) {
+            res = {
+              ...res,
+              effects: { ...(res.effects || {}), waiterDelivery: spiritRes.effects.waiterDelivery },
+            };
+          }
         }
         break;
       }
@@ -1032,6 +1077,35 @@ export function createPokerServer(options = {}) {
         }
         break;
       }
+      case 'USE_PROP': {
+        const prop = getPropItem(String(msg.itemId || ''));
+        if (!prop) {
+          sendError(ws, '未知道具');
+          return;
+        }
+        const targetSeatIndex = Number(msg.targetSeatIndex);
+        let usedInventory = false;
+        if (!msg.useChips && statsStore.consumeInventoryItem(pid, prop.inventoryKey)) {
+          usedInventory = true;
+        }
+        res = useTableProp(state, pid, targetSeatIndex, prop.id, usedInventory);
+        if (!res.ok && usedInventory) {
+          statsStore.refundInventoryItem(pid, prop.inventoryKey);
+        }
+        break;
+      }
+      case 'ORDER_COCKTAIL':
+        res = orderCocktail(state, pid, String(msg.drinkId || ''));
+        break;
+      case 'DRINK_TABLE_DRINK':
+        res = drinkTableDrink(state, pid);
+        break;
+      case 'UPDATE_APPEARANCE':
+        res = updatePlayerAppearance(state, pid, {
+          bodyColor: msg.bodyColor,
+          hatColor: msg.hatColor,
+        });
+        break;
       default:
         sendError(ws, `未知消息类型: ${type}`);
         return;
@@ -1319,6 +1393,14 @@ export function createPokerServer(options = {}) {
         res.writeHead(mergeRes.ok ? 200 : 400, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify(mergeRes));
       });
+      return;
+    }
+
+    if (pathname === '/api/shop/buy' && req.method === 'POST') {
+      const parsed = await readJsonBody(req, res);
+      if (!parsed) return;
+      const buyRes = statsStore.buyShopItem(parsed.playerId, parsed.itemId, parsed.qty ?? 1);
+      sendJson(res, buyRes.ok ? 200 : 400, buyRes);
       return;
     }
 

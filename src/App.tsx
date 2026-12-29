@@ -1,5 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { AiCatchLevel, Card, ClientRoomView, ObjectionResultEvent } from './engine/types.js';
+import type {
+  AiCatchLevel,
+  Card,
+  ClientRoomView,
+  ObjectionResultEvent,
+  PlayerInventory,
+  PropItemId,
+} from './engine/types.js';
+import { createEmptyInventory } from './engine/items.js';
 import { BODY_PART_SEQUENCE } from './engine/bodyParts.js';
 import { formatRank } from './engine/pokerEval.js';
 import { PokerTableScene } from './scene/PokerTableScene.js';
@@ -27,7 +35,8 @@ import { RulesModal } from './ui/RulesModal.js';
 import { TwitchDemoModal } from './ui/TwitchDemoModal.js';
 import { AdminPanelModal } from './ui/AdminPanelModal.js';
 import { HistoryModal, type HistoryTab } from './ui/HistoryModal.js';
-import { DevilIntroOverlay, type IntroPhase } from './ui/DevilIntroOverlay.js';
+import { ShopModal, type ShopStatsPayload } from './ui/ShopModal.js';
+import { TableInteractModal, type InteractModalTab } from './ui/TableInteractModal.js';
 import { DevilExitOverlay, type DevilExitData } from './ui/DevilExitOverlay.js';
 import { Card2D } from './ui/Card2D.js';
 
@@ -91,30 +100,29 @@ export function App() {
   const [historyInitialTab, setHistoryInitialTab] = useState<HistoryTab>('profile');
   const [playerId, setPlayerId] = useState(() => getOrCreatePlayerToken());
   const [carryoverChips, setCarryoverChips] = useState(0);
+  const [walletCoins, setWalletCoins] = useState(0);
+  const [inventory, setInventory] = useState<PlayerInventory>(() => createEmptyInventory());
   const [savedName, setSavedName] = useState(() => loadSavedName());
+  const [showShopModal, setShowShopModal] = useState(false);
+  const [showInteractModal, setShowInteractModal] = useState(false);
+  const [interactInitialTab, setInteractInitialTab] = useState<InteractModalTab>('props');
+  const [kidnapBanner, setKidnapBanner] = useState<string | null>(null);
+  const kidnapTimersRef = useRef<number[]>([]);
   const [showRedeemModal, setShowRedeemModal] = useState(false);
   const [showSwapModal, setShowSwapModal] = useState(false);
   const [showBribeModal, setShowBribeModal] = useState(false);
   const [showObjectionModal, setShowObjectionModal] = useState(false);
   const [penaltyEvent, setPenaltyEvent] = useState<ObjectionResultEvent | null>(null);
-  const [pendingEntry, setPendingEntry] = useState<PendingRoomEntry | null>(null);
-  const [introPhase, setIntroPhase] = useState<IntroPhase | null>(null);
   const [autoSeatPending, setAutoSeatPending] = useState(false);
   const [devilExitData, setDevilExitData] = useState<DevilExitData | null>(null);
+  const [drunkNow, setDrunkNow] = useState(() => Date.now());
 
-  const introTimersRef = useRef<number[]>([]);
   const pendingWalkInRef = useRef(false);
   const hasViewRef = useRef(false);
   const hasSelfSeatRef = useRef(false);
   const prevHostRef = useRef<{ roomCode: string; hostPlayerId: string } | null>(null);
   const wasDisconnectedInRoomRef = useRef(false);
   const isLocalRef = useRef(false);
-  const introActiveRef = useRef(false);
-
-  const clearIntroTimers = useCallback(() => {
-    introTimersRef.current.forEach((id) => window.clearTimeout(id));
-    introTimersRef.current = [];
-  }, []);
 
   const initialRoomFromUrl = useMemo(() => {
     try {
@@ -131,6 +139,42 @@ export function App() {
     }, 2600);
   }, []);
 
+  const refreshPlayerStats = useCallback(
+    (targetId: string) => {
+      fetch(`/api/stats/${encodeURIComponent(targetId)}`)
+        .then((res) => (res.ok ? res.json() : null))
+        .then(
+          (
+            data: {
+              ok?: boolean;
+              stats?: {
+                carryoverChips?: number;
+                walletCoins?: number;
+                inventory?: Partial<PlayerInventory>;
+              } | null;
+            } | null
+          ) => {
+            if (!data?.ok || !data.stats) return;
+            const carry = Number(data.stats.carryoverChips || 0);
+            const wallet = Number(data.stats.walletCoins || 0);
+            setCarryoverChips(Number.isFinite(carry) && carry > 0 ? Math.floor(carry) : 0);
+            setWalletCoins(Number.isFinite(wallet) && wallet > 0 ? Math.floor(wallet) : 0);
+            const inv = createEmptyInventory();
+            if (data.stats.inventory && typeof data.stats.inventory === 'object') {
+              for (const k of Object.keys(inv) as Array<keyof PlayerInventory>) {
+                inv[k] = Math.max(0, Math.floor(Number(data.stats.inventory[k]) || 0));
+              }
+            }
+            setInventory(inv);
+          }
+        )
+        .catch(() => {
+          // ignore network errors
+        });
+    },
+    []
+  );
+
   const handleServerMsg = useCallback(
     (msg: ServerMessage) => {
       if (msg.type === 'ROOM_LIST') {
@@ -139,7 +183,7 @@ export function App() {
         const wasEmpty = !hasViewRef.current;
         setLobbyError(null);
         setView(msg.view);
-        if (wasEmpty && !isLocalRef.current && !introActiveRef.current && msg.view.roomCode !== 'LOCAL') {
+        if (wasEmpty && !isLocalRef.current && msg.view.roomCode !== 'LOCAL') {
           showToast(`已自动连回房间 ${msg.view.roomCode}`);
         }
       } else if (msg.type === 'TWITCH') {
@@ -153,6 +197,44 @@ export function App() {
         sceneRef.current?.triggerDealerNod();
       } else if (msg.type === 'PART_LOSS') {
         sceneRef.current?.triggerPopOff(msg.partLoss.seatIndex, msg.partLoss.part);
+      } else if (msg.type === 'PROP_THROW') {
+        sceneRef.current?.triggerPropThrow(msg.event);
+        const ev = msg.event;
+        const verb =
+          ev.itemId === 'flower'
+            ? '送给'
+            : ev.itemId === 'coffee'
+            ? '请喝'
+            : ev.itemId === 'coffee_splash'
+            ? '泼向'
+            : ev.itemId === 'egg'
+            ? '砸向'
+            : '丢向';
+        showToast(`${ev.emoji} #${ev.fromSeat + 1} ${ev.fromName} ${verb} #${ev.toSeat + 1} ${ev.toName} ${ev.itemName}`);
+      } else if (msg.type === 'WAITER_DELIVERY') {
+        sceneRef.current?.triggerWaiterDelivery(msg.event);
+        const ev = msg.event;
+        showToast(
+          ev.category === 'cocktail'
+            ? `🎩 服务生正为 #${ev.targetSeat + 1} ${ev.targetName} 送上「${ev.drinkName}」`
+            : `🎩 服务生为 #${ev.targetSeat + 1} ${ev.targetName} 送上赠酒「${ev.drinkName}」`
+        );
+      } else if (msg.type === 'SACK_KIDNAP') {
+        const ev = msg.event;
+        sceneRef.current?.triggerSackKidnap(ev);
+        kidnapTimersRef.current.forEach((id) => window.clearTimeout(id));
+        kidnapTimersRef.current = [];
+        setKidnapBanner(`💥 一群大汉冲进赌场，给 #${ev.seatIndex + 1} ${ev.playerName} 套上麻袋打晕！`);
+        const t1 = window.setTimeout(() => {
+          setKidnapBanner(`🚗 汽车轰鸣冲入撞开赌桌，把 #${ev.seatIndex + 1} ${ev.playerName} 带走！`);
+        }, 1700);
+        const t2 = window.setTimeout(() => {
+          setKidnapBanner('👷 建筑工火速冲进来，以极快速度把赌场修复回原样！');
+        }, 3400);
+        const t3 = window.setTimeout(() => {
+          setKidnapBanner(null);
+        }, 5450);
+        kidnapTimersRef.current = [t1, t2, t3];
       } else if (msg.type === 'OBJECTION_EVENT') {
         if (msg.event.beheaded) {
           sceneRef.current?.triggerPopOff(msg.event.accuserSeat, 'head');
@@ -162,22 +244,17 @@ export function App() {
         }
         setPenaltyEvent(msg.event);
       } else if (msg.type === 'LEFT_ROOM') {
-        clearIntroTimers();
-        setIntroPhase(null);
-        setPendingEntry(null);
         setAutoSeatPending(false);
         pendingWalkInRef.current = false;
         setView(null);
         setIsLocal(false);
         setShowScoreboard(false);
         setShowRedeemModal(false);
+        setShowInteractModal(false);
         activeClientRef.current = wsClientRef.current;
         wsClientRef.current?.send({ type: 'LIST_ROOMS' });
       } else if (msg.type === 'ERROR') {
         if (!hasViewRef.current) {
-          clearIntroTimers();
-          setIntroPhase(null);
-          setPendingEntry(null);
           setAutoSeatPending(false);
           pendingWalkInRef.current = false;
         }
@@ -185,7 +262,7 @@ export function App() {
         showToast(msg.error);
       }
     },
-    [clearIntroTimers, showToast]
+    [showToast]
   );
 
   useEffect(() => {
@@ -202,22 +279,18 @@ export function App() {
     wsClient.connect();
 
     return () => {
-      clearIntroTimers();
+      kidnapTimersRef.current.forEach((id) => window.clearTimeout(id));
       unsubStatus();
       unsubWsMsg();
       unsubLocalMsg();
       localClient.disconnect();
       wsClient.disconnect();
     };
-  }, [clearIntroTimers, handleServerMsg]);
+  }, [handleServerMsg]);
 
   useEffect(() => {
     isLocalRef.current = isLocal;
   }, [isLocal]);
-
-  useEffect(() => {
-    introActiveRef.current = introPhase !== null;
-  }, [introPhase]);
 
   useEffect(() => {
     if (view && !isLocal) {
@@ -276,22 +349,9 @@ export function App() {
   }, [autoSeatPending, view]);
 
   useEffect(() => {
-    if (view || !connected) return;
-    let cancelled = false;
-    fetch(`/api/stats/${encodeURIComponent(playerId)}`)
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: { ok?: boolean; stats?: { carryoverChips?: number } | null } | null) => {
-        if (cancelled) return;
-        const val = data?.ok && data.stats ? Number(data.stats.carryoverChips || 0) : 0;
-        setCarryoverChips(Number.isFinite(val) && val > 0 ? Math.floor(val) : 0);
-      })
-      .catch(() => {
-        if (!cancelled) setCarryoverChips(0);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [view, connected, playerId]);
+    if (!connected) return;
+    refreshPlayerStats(playerId);
+  }, [view === null, connected, playerId, refreshPlayerStats]);
 
   useEffect(() => {
     if (!view) return;
@@ -496,8 +556,8 @@ export function App() {
     saveName(name);
     setSavedName(name);
     setLobbyError(null);
-    clearIntroTimers();
-    setPendingEntry({
+    pendingWalkInRef.current = true;
+    executeRoomEntry({
       mode: 'local',
       name,
       startingChips,
@@ -508,7 +568,6 @@ export function App() {
       aiCatchLevel,
       maxCarryoverRatio,
     });
-    setIntroPhase('devil_ask');
   };
 
   const handleCreateRoom = (
@@ -524,8 +583,8 @@ export function App() {
     saveName(name);
     setSavedName(name);
     setLobbyError(null);
-    clearIntroTimers();
-    setPendingEntry({
+    pendingWalkInRef.current = true;
+    executeRoomEntry({
       mode: 'create',
       name,
       startingChips,
@@ -536,56 +595,14 @@ export function App() {
       aiCatchLevel,
       maxCarryoverRatio,
     });
-    setIntroPhase('devil_ask');
   };
 
   const handleJoinRoom = (roomCode: string, name: string) => {
     saveName(name);
     setSavedName(name);
     setLobbyError(null);
-    clearIntroTimers();
-    setPendingEntry({ mode: 'join', roomCode, name });
-    setIntroPhase('devil_ask');
-  };
-
-  const handleIntroConfirm = () => {
-    if (!pendingEntry) return;
-    clearIntroTimers();
-    executeRoomEntry(pendingEntry);
-    setIntroPhase('branding');
-    const t1 = window.setTimeout(() => {
-      setIntroPhase('entering');
-      pendingWalkInRef.current = true;
-      if (sceneRef.current) {
-        sceneRef.current.playSeatWalkIn(1.4);
-        pendingWalkInRef.current = false;
-      }
-    }, 2200);
-    const t2 = window.setTimeout(() => {
-      setIntroPhase(null);
-      setPendingEntry(null);
-      showToast('席位烙印已成，欢迎入座');
-    }, 3650);
-    introTimersRef.current = [t1, t2];
-  };
-
-  const handleIntroDecline = () => {
-    clearIntroTimers();
-    setIntroPhase(null);
-    setPendingEntry(null);
-    setAutoSeatPending(false);
-    pendingWalkInRef.current = false;
-  };
-
-  const handleIntroSkip = () => {
-    clearIntroTimers();
-    if (introPhase === 'devil_ask' && pendingEntry) {
-      executeRoomEntry(pendingEntry);
-    }
-    pendingWalkInRef.current = false;
-    sceneRef.current?.skipSeatWalkIn();
-    setIntroPhase(null);
-    setPendingEntry(null);
+    pendingWalkInRef.current = true;
+    executeRoomEntry({ mode: 'join', roomCode, name });
   };
 
   const handleCopyRoomInvite = useCallback(
@@ -608,6 +625,27 @@ export function App() {
   const selfSeat = view?.seats.find((s) => s?.isSelf) ?? null;
   const isBlindMode = Boolean(selfSeat && !selfSeat.dead && selfSeat.visionState === 'blind' && view?.street !== 'GAME_OVER');
 
+  useEffect(() => {
+    if (!selfSeat?.drunkEffect) return;
+    setDrunkNow(Date.now());
+    const id = window.setInterval(() => setDrunkNow(Date.now()), 250);
+    return () => window.clearInterval(id);
+  }, [selfSeat?.drunkEffect]);
+
+  const drunkIntensity = useMemo(() => {
+    const drunk = selfSeat?.drunkEffect;
+    if (!drunk || drunkNow >= drunk.endsAt) return 0;
+    const total = Math.max(1000, drunk.endsAt - drunk.startedAt);
+    const prog = Math.max(0, Math.min(1, (drunkNow - drunk.startedAt) / total));
+    const bell =
+      prog < 0.15
+        ? prog / 0.15
+        : prog <= 0.65
+        ? 1
+        : Math.max(0, 1 - (prog - 0.65) / 0.35);
+    return bell * (drunk.category === 'spirit' ? 1 : 0.62);
+  }, [selfSeat?.drunkEffect, drunkNow]);
+
   const handleRequestLeaveRoom = () => {
     const leavingSeat = selfSeat;
     const actuallyPlayed = Boolean(
@@ -617,7 +655,11 @@ export function App() {
           leavingSeat.exchangedChips > 0 ||
           leavingSeat.dead)
     );
-    if (leavingSeat && leavingSeat.netProfit <= 0 && actuallyPlayed) {
+    if (
+      leavingSeat &&
+      actuallyPlayed &&
+      (leavingSeat.netProfit < 0 || leavingSeat.dead || leavingSeat.beheaded)
+    ) {
       setDevilExitData({
         playerName: leavingSeat.name,
         seatNumber: leavingSeat.seatIndex + 1,
@@ -627,11 +669,24 @@ export function App() {
         beheaded: leavingSeat.beheaded,
       });
     } else if (leavingSeat && leavingSeat.netProfit > 0) {
-      showToast(`带着 +${leavingSeat.netProfit} 盈利活着走出赌局！`);
+      showToast(`带着 +${leavingSeat.netProfit} 盈利离场，赢家币已入账！`);
     }
     activeClientRef.current?.clearPendingRoom();
     activeClientRef.current?.send({ type: 'LEAVE_ROOM' });
   };
+
+  const handleShopBought = useCallback((stats: ShopStatsPayload, _itemName: string) => {
+    if (typeof stats.walletCoins === 'number') {
+      setWalletCoins(Math.max(0, Math.floor(stats.walletCoins)));
+    }
+    if (stats.inventory && typeof stats.inventory === 'object') {
+      const next = createEmptyInventory();
+      for (const k of Object.keys(next) as Array<keyof PlayerInventory>) {
+        next[k] = Math.max(0, Math.floor(Number(stats.inventory[k]) || 0));
+      }
+      setInventory(next);
+    }
+  }, []);
 
   return (
     <div className="app-root">
@@ -640,6 +695,7 @@ export function App() {
           connected={connected}
           playerId={playerId}
           carryoverChips={carryoverChips}
+          walletCoins={walletCoins}
           initialName={savedName}
           initialRoomCode={initialRoomFromUrl}
           rooms={rooms}
@@ -650,6 +706,7 @@ export function App() {
             setHistoryInitialTab('profile');
             setShowHistory(true);
           }}
+          onOpenShop={() => setShowShopModal(true)}
           onOpenSync={() => {
             setHistoryInitialTab('sync');
             setShowHistory(true);
@@ -665,7 +722,15 @@ export function App() {
         />
       ) : (
         <div className="game-viewport">
-          <div className="scene-container" ref={sceneContainerRef}>
+          <div
+            className="scene-container"
+            ref={sceneContainerRef}
+            style={
+              !webglFallback && drunkIntensity > 0.02
+                ? { filter: `blur(${(drunkIntensity * 2.2).toFixed(2)}px)` }
+                : undefined
+            }
+          >
             {webglFallback && (
               <div className="fallback-table-2d">
                 <div className="fallback-center">
@@ -708,7 +773,11 @@ export function App() {
                         className={`fallback-seat-card ${s.isSelf ? 'is-self' : ''} ${s.isTurn ? 'is-turn' : ''} ${s.dead ? 'is-dead' : ''} ${s.folded ? 'is-folded' : ''}`}
                       >
                         <div className="fallback-seat-head">
-                          <span>#{idx + 1} {s.name}</span>
+                          <span className="fallback-seat-name-wrap">
+                            <span className="seat-color-dot" style={{ backgroundColor: s.hatColor }} title="帽子颜色" />
+                            <span className="seat-color-dot is-body" style={{ backgroundColor: s.bodyColor }} title="火柴人颜色" />
+                            #{idx + 1} {s.name}
+                          </span>
                           {s.isDealer && <span className="fallback-badge">庄</span>}
                         </div>
                         <div className="fallback-seat-sub">
@@ -719,6 +788,8 @@ export function App() {
                           {s.lastActionLabel || (s.dead ? '阵亡' : s.ready ? '已准备' : '等待')}
                           {missing > 0 && ` · 缺 ${missing}`}
                           {!s.isBot && !s.connected && ' · 离线'}
+                          {s.tableDrink && ` · 🍸${s.tableDrink.name}`}
+                          {s.drunkEffect && drunkNow < s.drunkEffect.endsAt && ' · 🥴眩晕'}
                         </div>
                       </div>
                     );
@@ -735,6 +806,14 @@ export function App() {
                 右眼已失（右侧视野变黑，不影响看牌）
               </div>
             </>
+          )}
+
+          {drunkIntensity > 0.02 && view.street !== 'GAME_OVER' && (
+            <div
+              className="drunk-vignette"
+              aria-hidden="true"
+              style={{ opacity: Math.min(0.82, drunkIntensity * 0.8) }}
+            />
           )}
 
           {selfSeat?.visionState === 'right_only' && !selfSeat.dead && view.street !== 'GAME_OVER' && (
@@ -784,6 +863,12 @@ export function App() {
                 </div>
               </div>
             </>
+          )}
+
+          {kidnapBanner && (
+            <div className="kidnap-live-banner" role="status">
+              {kidnapBanner}
+            </div>
           )}
 
           {selfSeat?.dead && view.street !== 'GAME_OVER' && (
@@ -875,6 +960,15 @@ export function App() {
             onOpenSwapQte={() => setShowSwapModal(true)}
             onOpenBribeQte={() => setShowBribeModal(true)}
             onOpenObjection={() => setShowObjectionModal(true)}
+            onOpenInteract={() => {
+              setInteractInitialTab('props');
+              setShowInteractModal(true);
+            }}
+            onOpenAppearance={() => {
+              setInteractInitialTab('appearance');
+              setShowInteractModal(true);
+            }}
+            onDrinkTableDrink={() => activeClientRef.current?.send({ type: 'DRINK_TABLE_DRINK' })}
           />
 
           {view.street === 'GAME_OVER' && (
@@ -1081,14 +1175,47 @@ export function App() {
         />
       )}
 
-      {introPhase !== null && (
-        <DevilIntroOverlay
-          phase={introPhase}
-          playerName={pendingEntry?.name || selfSeat?.name || '旅人'}
-          seatNumber={selfSeat ? selfSeat.seatIndex + 1 : null}
-          onConfirm={handleIntroConfirm}
-          onDecline={handleIntroDecline}
-          onSkip={handleIntroSkip}
+      {showShopModal && (
+        <ShopModal
+          playerId={playerId}
+          connected={connected}
+          walletCoins={walletCoins}
+          inventory={inventory}
+          onBought={handleShopBought}
+          onClose={() => setShowShopModal(false)}
+        />
+      )}
+
+      {showInteractModal && view && selfSeat && (
+        <TableInteractModal
+          view={view}
+          selfSeat={selfSeat}
+          inventory={inventory}
+          initialTab={interactInitialTab}
+          onUseProp={(targetSeatIndex, itemId: PropItemId, useChips) => {
+            activeClientRef.current?.send({
+              type: 'USE_PROP',
+              targetSeatIndex,
+              itemId,
+              useChips,
+            });
+            if (!isLocal && !useChips) {
+              window.setTimeout(() => refreshPlayerStats(playerId), 350);
+            }
+          }}
+          onOrderCocktail={(drinkId) => {
+            activeClientRef.current?.send({
+              type: 'ORDER_COCKTAIL',
+              drinkId,
+            });
+          }}
+          onUpdateAppearance={(partial) => {
+            activeClientRef.current?.send({
+              type: 'UPDATE_APPEARANCE',
+              ...partial,
+            });
+          }}
+          onClose={() => setShowInteractModal(false)}
         />
       )}
 

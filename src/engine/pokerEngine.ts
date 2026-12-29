@@ -24,6 +24,17 @@ import {
   scoreCardAttractiveness,
   shuffleDeck,
 } from './pokerEval.js';
+import {
+  COCKTAIL_DURATION_MS,
+  SPIRIT_DURATION_MS,
+  WAITER_DELIVERY_MS,
+  getCocktailDrink,
+  getDefaultSeatAppearance,
+  getPropItem,
+  getSpiritDrink,
+  isValidHexColor,
+  pickRandomSpirit,
+} from './items.js';
 import type {
   BetActionType,
   BodyPartKey,
@@ -35,12 +46,15 @@ import type {
   LobbyMember,
   ObjectionResultEvent,
   PotSlice,
+  PropItemId,
+  PropThrowEvent,
   RoomConfig,
   RoomState,
   SeatPlayer,
   ShowdownSummary,
   ShowdownWinner,
   AiCatchLevel,
+  WaiterDeliveryEvent,
 } from './types.js';
 
 export const MAX_SEATS = 10;
@@ -404,6 +418,7 @@ export function sitDown(
   const roomCap = getMaxCarryoverChips(state.config);
   const bonus = Math.max(0, Math.min(roomCap, Math.floor(Number(carryoverChips) || 0)));
   const totalStart = state.config.startingChips + bonus;
+  const appearance = getDefaultSeatAppearance(seatIndex);
   const player: SeatPlayer = {
     seatIndex,
     playerId,
@@ -435,6 +450,10 @@ export function sitDown(
     activeBribeSession: null,
     lastActionLabel: isHandInProgress(state) ? '观战待入局' : '',
     handsParticipated: 0,
+    tableDrink: null,
+    drunkEffect: null,
+    bodyColor: appearance.bodyColor,
+    hatColor: appearance.hatColor,
   };
   state.seats[seatIndex] = player;
   member.seatIndex = seatIndex;
@@ -552,6 +571,7 @@ export function addBotAsAdmin(state: RoomState, preferredSeat?: number): EngineR
   }
   if (seatIndex === -1) return { ok: false, error: '牌桌已坐满 10 人' };
   const botName = BOT_NAMES[seatIndex % BOT_NAMES.length];
+  const botAppearance = getDefaultSeatAppearance(seatIndex);
   state.seats[seatIndex] = {
     seatIndex,
     playerId: makeId('bot'),
@@ -583,6 +603,10 @@ export function addBotAsAdmin(state: RoomState, preferredSeat?: number): EngineR
     activeBribeSession: null,
     lastActionLabel: '已准备',
     handsParticipated: 0,
+    tableDrink: null,
+    drunkEffect: null,
+    bodyColor: botAppearance.bodyColor,
+    hatColor: botAppearance.hatColor,
   };
   appendLog(state, `机器人 ${botName} 加入 ${seatLabel(seatIndex)} 号位`);
   return { ok: true };
@@ -719,6 +743,8 @@ export function resetRoomToWaiting(state: RoomState, logText?: string): void {
     s.ready = s.isBot;
     s.lastActionLabel = s.isBot ? '已准备' : '';
     s.handsParticipated = 0;
+    s.tableDrink = null;
+    s.drunkEffect = null;
   }
 
   state.updatedAt = Date.now();
@@ -1340,7 +1366,17 @@ function processBustDeaths(state: RoomState): void {
   }
 }
 
+export function isPlayerCheatStabilized(player: SeatPlayer, now: number = Date.now()): boolean {
+  return Boolean(
+    player.drunkEffect &&
+    player.drunkEffect.stabilizeCheat &&
+    now < player.drunkEffect.endsAt
+  );
+}
+
 function finalizeHandSettlement(state: RoomState): void {
+  const now = Date.now();
+  const winnerSeats = new Set((state.lastShowdown?.winners ?? []).map((w) => w.seatIndex));
   state.pot = 0;
   state.deadPotContribution = 0;
   state.currentBet = 0;
@@ -1348,6 +1384,7 @@ function finalizeHandSettlement(state: RoomState): void {
   state.turnDeadlineAt = null;
   state.riggedCommunityQueue = [];
   for (const p of getOccupiedSeats(state)) {
+    const contributed = p.totalContribution > 0;
     p.streetBet = 0;
     p.actedThisStreet = false;
     p.cheatedThisStreet = false;
@@ -1356,6 +1393,24 @@ function finalizeHandSettlement(state: RoomState): void {
     p.bribeOffer = null;
     p.bribeSpecifyPending = false;
     p.peekInfo = null;
+    // Losing human players receive a complimentary spirit ("可能会为这场牌局加一点好运")
+    if (!p.isBot && !p.dead && contributed && !winnerSeats.has(p.seatIndex) && !p.tableDrink) {
+      const spirit = pickRandomSpirit();
+      p.tableDrink = {
+        drinkId: spirit.id,
+        name: spirit.name,
+        category: 'spirit',
+        colorHex: spirit.colorHex,
+        effectHint: spirit.effectHint,
+        orderedAt: now,
+        readyAt: now,
+      };
+      appendLog(
+        state,
+        `荷官赠予 ${seatLabel(p.seatIndex)} ${p.name} 一杯「${spirit.name}」（${spirit.effectHint}）`,
+        now
+      );
+    }
   }
   processBustDeaths(state);
 }
@@ -1539,14 +1594,15 @@ export function startCheatSwap(
 
   const count = Math.min(SWAP_CANDIDATE_COUNT, state.deck.length);
   const candidates = shuffleDeck(state.deck, rng).slice(0, count);
-  const difficulty = getQteDifficulty(player.bodyParts);
+  const now = Date.now();
+  const difficulty = getQteDifficulty(player.bodyParts, isPlayerCheatStabilized(player, now));
 
   const session = {
     sessionId: makeId('swap'),
     slotIndex,
     candidates,
     difficulty,
-    createdAt: Date.now(),
+    createdAt: now,
   };
 
   player.activeSwapSession = session;
@@ -1649,9 +1705,11 @@ export function startCheatBribe(
 
   // Deduct bribe chips immediately regardless of QTE outcome
   player.chips -= cleanAmount;
+  const now = Date.now();
+  const stabilized = isPlayerCheatStabilized(player, now);
   const holdPose = getHoldPose(player.bodyParts);
-  const difficulty = getQteDifficulty(player.bodyParts);
-  const zoneWidth = computeBribeZoneWidth(cleanAmount, state.config.bigBlind, holdPose);
+  const difficulty = getQteDifficulty(player.bodyParts, stabilized);
+  const zoneWidth = computeBribeZoneWidth(cleanAmount, state.config.bigBlind, holdPose, stabilized);
   const half = zoneWidth / 2;
   const zoneCenter = Math.max(half + 0.04, Math.min(1 - half - 0.04, 0.5));
 
@@ -1662,7 +1720,7 @@ export function startCheatBribe(
     zoneWidth,
     zoneCenter,
     difficulty,
-    createdAt: Date.now(),
+    createdAt: now,
   };
 
   player.activeBribeSession = session;
@@ -1891,6 +1949,8 @@ export function resetGame(state: RoomState, requesterId: string): EngineResult {
     s.ready = s.isBot;
     s.lastActionLabel = s.isBot ? '已准备' : nextCarry > 0 ? `带入赢余 +${nextCarry}` : '';
     s.handsParticipated = 0;
+    s.tableDrink = null;
+    s.drunkEffect = null;
   }
 
   appendLog(state, '对局已重置，所有玩家身体部位与基础筹码已恢复（赢余按比例封顶带入）');
@@ -2154,14 +2214,239 @@ export function callObjection(
   return { ok: true, data: event, effects: { objection: event } };
 }
 
+// ======================= APPEARANCE =======================
+
+export function updatePlayerAppearance(
+  state: RoomState,
+  playerId: string,
+  partial: { bodyColor?: unknown; hatColor?: unknown }
+): EngineResult<{ bodyColor: string; hatColor: string }> {
+  const player = findPlayerSeat(state, playerId);
+  if (!player) return { ok: false, error: '请先入座后再调整火柴人外观' };
+  let changed = false;
+  if (partial.bodyColor !== undefined) {
+    if (!isValidHexColor(partial.bodyColor)) {
+      return { ok: false, error: '无效的火柴人颜色格式（需 #RRGGBB）' };
+    }
+    player.bodyColor = partial.bodyColor.trim().toLowerCase();
+    changed = true;
+  }
+  if (partial.hatColor !== undefined) {
+    if (!isValidHexColor(partial.hatColor)) {
+      return { ok: false, error: '无效的帽子颜色格式（需 #RRGGBB）' };
+    }
+    player.hatColor = partial.hatColor.trim().toLowerCase();
+    changed = true;
+  }
+  if (!changed) {
+    return { ok: false, error: '请选择要修改的颜色' };
+  }
+  state.updatedAt = Date.now();
+  return { ok: true, data: { bodyColor: player.bodyColor, hatColor: player.hatColor } };
+}
+
+// ======================= PROPS & DRINKS =======================
+
+export function useTableProp(
+  state: RoomState,
+  playerId: string,
+  targetSeatIndex: number,
+  itemId: PropItemId,
+  paidFromInventory = false
+): EngineResult<PropThrowEvent> {
+  const sender = findPlayerSeat(state, playerId);
+  if (!sender) return { ok: false, error: '请先入座' };
+  if (sender.dead) return { ok: false, error: '已阵亡，无法使用道具' };
+  if (!Number.isInteger(targetSeatIndex) || targetSeatIndex < 0 || targetSeatIndex >= MAX_SEATS) {
+    return { ok: false, error: '无效的目标座位' };
+  }
+  const target = state.seats[targetSeatIndex];
+  if (!target) return { ok: false, error: '目标座位空着' };
+  if (target.seatIndex === sender.seatIndex) return { ok: false, error: '不能对自己使用道具' };
+  const prop = getPropItem(itemId);
+  if (!prop) return { ok: false, error: '未知道具' };
+
+  if (!paidFromInventory) {
+    if (sender.chips < prop.tableChipPrice) {
+      return { ok: false, error: `筹码不足，需要 ${prop.tableChipPrice} 筹码` };
+    }
+    sender.chips -= prop.tableChipPrice;
+  }
+
+  const now = Date.now();
+  const event: PropThrowEvent = {
+    eventId: makeId('prop'),
+    fromSeat: sender.seatIndex,
+    fromName: sender.name,
+    toSeat: target.seatIndex,
+    toName: target.name,
+    itemId: prop.id,
+    itemName: prop.name,
+    emoji: prop.emoji,
+    friendly: prop.friendly,
+    usedChips: !paidFromInventory,
+    timestamp: now,
+  };
+
+  appendLog(
+    state,
+    `${seatLabel(sender.seatIndex)} ${sender.name} ${prop.actionVerb} ${seatLabel(target.seatIndex)} ${target.name} ${prop.emoji}${prop.name}${!paidFromInventory ? `（-${prop.tableChipPrice} 筹码）` : ''}`,
+    now
+  );
+  state.updatedAt = now;
+  return { ok: true, data: event, effects: { propThrow: event } };
+}
+
+export function orderCocktail(
+  state: RoomState,
+  playerId: string,
+  drinkId: string
+): EngineResult<WaiterDeliveryEvent> {
+  const player = findPlayerSeat(state, playerId);
+  if (!player) return { ok: false, error: '请先入座' };
+  if (player.dead) return { ok: false, error: '已阵亡，无法点酒' };
+  const drink = getCocktailDrink(drinkId);
+  if (!drink) return { ok: false, error: '酒单中没有这款鸡尾酒' };
+  if (player.chips < drink.chipPrice) {
+    return { ok: false, error: `筹码不足，点「${drink.name}」需要 ${drink.chipPrice} 筹码` };
+  }
+
+  player.chips -= drink.chipPrice;
+  const now = Date.now();
+  const readyAt = now + WAITER_DELIVERY_MS;
+  player.tableDrink = {
+    drinkId: drink.id,
+    name: drink.name,
+    category: 'cocktail',
+    colorHex: drink.colorHex,
+    effectHint: drink.effectHint,
+    orderedAt: now,
+    readyAt,
+  };
+
+  const event: WaiterDeliveryEvent = {
+    eventId: makeId('waiter'),
+    targetSeat: player.seatIndex,
+    targetName: player.name,
+    drinkId: drink.id,
+    drinkName: drink.name,
+    category: 'cocktail',
+    colorHex: drink.colorHex,
+    orderedAt: now,
+    readyAt,
+  };
+
+  appendLog(
+    state,
+    `${seatLabel(player.seatIndex)} ${player.name} 花费 ${drink.chipPrice} 筹码点了一杯「${drink.name}」，服务生正送往桌边`,
+    now
+  );
+  state.updatedAt = now;
+  return { ok: true, data: event, effects: { waiterDelivery: event } };
+}
+
+export function serveFreeSpirit(
+  state: RoomState,
+  playerId: string,
+  drinkId?: string,
+  rng: () => number = Math.random
+): EngineResult<WaiterDeliveryEvent> {
+  const player = findPlayerSeat(state, playerId);
+  if (!player) return { ok: false, error: '请先入座' };
+  if (player.dead) return { ok: false, error: '已阵亡，无法送酒' };
+  const spirit = (drinkId ? getSpiritDrink(drinkId) : null) ?? pickRandomSpirit(rng);
+
+  const now = Date.now();
+  const readyAt = now + WAITER_DELIVERY_MS;
+  player.tableDrink = {
+    drinkId: spirit.id,
+    name: spirit.name,
+    category: 'spirit',
+    colorHex: spirit.colorHex,
+    effectHint: spirit.effectHint,
+    orderedAt: now,
+    readyAt,
+  };
+
+  const event: WaiterDeliveryEvent = {
+    eventId: makeId('waiter'),
+    targetSeat: player.seatIndex,
+    targetName: player.name,
+    drinkId: spirit.id,
+    drinkName: spirit.name,
+    category: 'spirit',
+    colorHex: spirit.colorHex,
+    orderedAt: now,
+    readyAt,
+  };
+
+  appendLog(
+    state,
+    `服务生为 ${seatLabel(player.seatIndex)} ${player.name} 送上赠酒「${spirit.name}」（${spirit.effectHint}）`,
+    now
+  );
+  state.updatedAt = now;
+  return { ok: true, data: event, effects: { waiterDelivery: event } };
+}
+
+export function drinkTableDrink(state: RoomState, playerId: string): EngineResult {
+  const player = findPlayerSeat(state, playerId);
+  if (!player) return { ok: false, error: '请先入座' };
+  if (player.dead) return { ok: false, error: '已阵亡' };
+  const drink = player.tableDrink;
+  if (!drink) return { ok: false, error: '桌边目前没有酒' };
+  const now = Date.now();
+  if (now < drink.readyAt) {
+    return { ok: false, error: '服务生正在送酒过来，请稍等片刻' };
+  }
+
+  player.tableDrink = null;
+  if (drink.category === 'cocktail') {
+    player.drunkEffect = {
+      drinkId: drink.drinkId,
+      drinkName: drink.name,
+      category: 'cocktail',
+      startedAt: now,
+      endsAt: now + COCKTAIL_DURATION_MS,
+      stabilizeCheat: true,
+    };
+    appendLog(
+      state,
+      `${seatLabel(player.seatIndex)} ${player.name} 品了一口「${drink.name}」，微醺上头但手稳了不少！`,
+      now
+    );
+  } else {
+    player.drunkEffect = {
+      drinkId: drink.drinkId,
+      drinkName: drink.name,
+      category: 'spirit',
+      startedAt: now,
+      endsAt: now + SPIRIT_DURATION_MS,
+      stabilizeCheat: false,
+    };
+    appendLog(
+      state,
+      `${seatLabel(player.seatIndex)} ${player.name} 饮下「${drink.name}」……一阵头晕目眩慢慢袭来！`,
+      now
+    );
+  }
+
+  state.updatedAt = now;
+  return { ok: true };
+}
+
 // ======================= SANITIZED CLIENT VIEW =======================
 
 export function buildClientView(state: RoomState, viewerPlayerId: string): ClientRoomView {
+  const now = Date.now();
   const isShowdown = state.street === 'SHOWDOWN';
   let selfPrivate: ClientRoomView['selfPrivate'] = null;
 
   const seats: Array<ClientSeatView | null> = state.seats.map((s) => {
     if (!s) return null;
+    if (s.drunkEffect && now >= s.drunkEffect.endsAt) {
+      s.drunkEffect = null;
+    }
     const isSelf = s.playerId === viewerPlayerId;
     const holdPose = getHoldPose(s.bodyParts);
     const visionState = getVisionState(s.bodyParts);
@@ -2179,7 +2464,7 @@ export function buildClientView(state: RoomState, viewerPlayerId: string): Clien
         cheatedThisStreet: s.cheatedThisStreet,
         unpunishedCheatCount: s.unpunishedCheatCount,
         falseObjectedThisHand: s.falseObjectedThisHand,
-        qteDifficulty: getQteDifficulty(s.bodyParts),
+        qteDifficulty: getQteDifficulty(s.bodyParts, isPlayerCheatStabilized(s, now)),
         nextExchangePart: nextPart
           ? {
               part: nextPart,
@@ -2224,6 +2509,10 @@ export function buildClientView(state: RoomState, viewerPlayerId: string): Clien
       isBigBlind: s.seatIndex === state.bigBlindSeatIndex,
       isTurn: s.seatIndex === state.currentTurnSeatIndex,
       handsParticipated: s.handsParticipated,
+      tableDrink: s.tableDrink ? { ...s.tableDrink } : null,
+      drunkEffect: s.drunkEffect ? { ...s.drunkEffect } : null,
+      bodyColor: s.bodyColor || getDefaultSeatAppearance(s.seatIndex).bodyColor,
+      hatColor: s.hatColor || getDefaultSeatAppearance(s.seatIndex).hatColor,
     };
   });
 

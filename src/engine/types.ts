@@ -35,6 +35,64 @@ export type BribeRewardType = 'SPECIFY_DEAL' | 'DEAL_FAVOR' | 'PEEK';
 
 export type AiCatchLevel = 'low' | 'medium' | 'high';
 
+export type ShopItemId = 'flower' | 'coffee' | 'egg' | 'slipper';
+export type PropItemId = 'flower' | 'coffee' | 'coffee_splash' | 'egg' | 'slipper';
+export type DrinkCategory = 'spirit' | 'cocktail';
+export type PlayerInventory = Record<ShopItemId, number>;
+
+export interface TableDrink {
+  drinkId: string;
+  name: string;
+  category: DrinkCategory;
+  colorHex: string;
+  effectHint: string;
+  orderedAt: number;
+  readyAt: number;
+}
+
+export interface DrunkEffect {
+  drinkId: string;
+  drinkName: string;
+  category: DrinkCategory;
+  startedAt: number;
+  endsAt: number;
+  stabilizeCheat: boolean;
+}
+
+export interface PropThrowEvent {
+  eventId: string;
+  fromSeat: number;
+  fromName: string;
+  toSeat: number;
+  toName: string;
+  itemId: PropItemId;
+  itemName: string;
+  emoji: string;
+  friendly: boolean;
+  usedChips: boolean;
+  timestamp: number;
+}
+
+export interface WaiterDeliveryEvent {
+  eventId: string;
+  targetSeat: number;
+  targetName: string;
+  drinkId: string;
+  drinkName: string;
+  category: DrinkCategory;
+  colorHex: string;
+  orderedAt: number;
+  readyAt: number;
+}
+
+export interface SackKidnapEvent {
+  eventId: string;
+  seatIndex: number;
+  playerName: string;
+  netProfit: number;
+  timestamp: number;
+}
+
 export interface HandEvaluation {
   /** 9=皇家同花顺, 8=同花顺, 7=四条, 6=葫芦, 5=同花, 4=顺子, 3=三条, 2=两对, 1=一对, 0=高牌 */
   category: number;
@@ -138,6 +196,10 @@ export interface SeatPlayer {
   activeBribeSession: BribeQteSession | null;
   lastActionLabel: string;
   handsParticipated: number;
+  tableDrink: TableDrink | null;
+  drunkEffect: DrunkEffect | null;
+  bodyColor: string;
+  hatColor: string;
 }
 
 export interface LobbyMember {
@@ -271,6 +333,10 @@ export interface ClientSeatView {
   isBigBlind: boolean;
   isTurn: boolean;
   handsParticipated: number;
+  tableDrink: TableDrink | null;
+  drunkEffect: DrunkEffect | null;
+  bodyColor: string;
+  hatColor: string;
 }
 
 export interface NextExchangePartInfo {
@@ -343,6 +409,8 @@ export interface EngineSideEffects {
   objection?: ObjectionResultEvent;
   dealerNod?: DealerNodEvent;
   partLoss?: PartLossEvent;
+  propThrow?: PropThrowEvent;
+  waiterDelivery?: WaiterDeliveryEvent;
 }
 
 export interface EngineResult<T = void> {

@@ -980,4 +980,198 @@ describe('WebSocket authoritative poker server', () => {
       await c2.close();
     }
   });
+
+  it('supports stickman appearance sync, winner shop & prop throws, cocktail waiter delivery, SACK_KIDNAP broadcast, and loser spirit', async () => {
+    srv = createPokerServer({
+      port: 0,
+      host: '127.0.0.1',
+      botDelayMinMs: 20,
+      botDelayMaxMs: 40,
+      statsFilePath: null,
+    });
+    const addr = await srv.listen();
+    const port = typeof addr === 'object' && addr ? addr.port : 3001;
+
+    const c1 = await openClient(port);
+    const c2 = await openClient(port);
+
+    try {
+      const id1P = c1.waitFor((m) => m.type === 'IDENTITY', 'c1 ID');
+      c1.send({
+        type: 'CREATE_ROOM',
+        name: 'ShopWinner',
+        playerToken: 'TX-SHOPW1',
+        config: { startingChips: 1000 },
+      });
+      const { roomCode } = await id1P;
+
+      const id2P = c2.waitFor((m) => m.type === 'IDENTITY', 'c2 ID');
+      c2.send({ type: 'JOIN_ROOM', roomCode, name: 'SackLoser', playerToken: 'TX-SACKL2' });
+      await id2P;
+
+      c1.send({ type: 'SIT_DOWN', seatIndex: 0 });
+      c2.send({ type: 'SIT_DOWN', seatIndex: 1 });
+      await c1.waitFor(
+        (m) => m.type === 'ROOM_STATE' && Boolean(m.view.seats[0] && m.view.seats[1]),
+        'both seated'
+      );
+
+      // Stickman appearance syncs to other players
+      c1.send({ type: 'UPDATE_APPEARANCE', bodyColor: '#86efac', hatColor: '#9333ea' });
+      const appSync = await c2.waitFor(
+        (m) =>
+          m.type === 'ROOM_STATE' &&
+          m.view.seats[0]?.bodyColor === '#86efac' &&
+          m.view.seats[0]?.hatColor === '#9333ea',
+        'c2 sees c1 custom body & hat color'
+      );
+      expect(appSync.view.seats[0].hatColor).toBe('#9333ea');
+
+      // Play 1 hand where c1 raises big and c2 folds so c1 wins > 100 walletCoins
+      c1.send({ type: 'START_GAME', force: true });
+      const pre = await c1.waitFor(
+        (m) => m.type === 'ROOM_STATE' && m.view.street === 'PREFLOP',
+        'hand started'
+      );
+      if (pre.view.currentTurnSeatIndex === 1) {
+        c2.send({ type: 'BET_ACTION', action: 'RAISE', raiseTo: 200 });
+        await c1.waitFor(
+          (m) => m.type === 'ROOM_STATE' && m.view.currentTurnSeatIndex === 0 && m.view.currentBet === 200,
+          'c2 raised 200'
+        );
+        c1.send({ type: 'BET_ACTION', action: 'RAISE', raiseTo: 400 });
+        await c2.waitFor(
+          (m) => m.type === 'ROOM_STATE' && m.view.currentTurnSeatIndex === 1 && m.view.currentBet === 400,
+          'c1 reraised 400'
+        );
+        c2.send({ type: 'BET_ACTION', action: 'FOLD' });
+      } else {
+        c1.send({ type: 'BET_ACTION', action: 'RAISE', raiseTo: 200 });
+        await c2.waitFor(
+          (m) => m.type === 'ROOM_STATE' && m.view.currentTurnSeatIndex === 1 && m.view.currentBet === 200,
+          'c1 raised 200'
+        );
+        c2.send({ type: 'BET_ACTION', action: 'RAISE', raiseTo: 400 });
+        await c1.waitFor(
+          (m) => m.type === 'ROOM_STATE' && m.view.currentTurnSeatIndex === 0 && m.view.currentBet === 400,
+          'c2 reraised 400'
+        );
+        c1.send({ type: 'BET_ACTION', action: 'RAISE', raiseTo: 600 });
+        await c2.waitFor(
+          (m) => m.type === 'ROOM_STATE' && m.view.currentTurnSeatIndex === 1 && m.view.currentBet === 600,
+          'c1 reraised 600'
+        );
+        c2.send({ type: 'BET_ACTION', action: 'FOLD' });
+      }
+      await c1.waitFor(
+        (m) => m.type === 'ROOM_STATE' && m.view.street === 'SHOWDOWN',
+        'hand settled'
+      );
+
+      // c2 (loser) leaves -> remaining player c1 MUST receive SACK_KIDNAP broadcast!
+      const kidnapP = c1.waitFor(
+        (m) => m.type === 'SACK_KIDNAP' && m.event.seatIndex === 1,
+        'c1 sees SACK_KIDNAP animation event'
+      );
+      const c2LeftP = c2.waitFor((m) => m.type === 'LEFT_ROOM', 'c2 LEFT_ROOM');
+      c2.send({ type: 'LEAVE_ROOM' });
+      await Promise.all([kidnapP, c2LeftP]);
+
+      // c1 leaves -> walletCoins credited from profit (>= 200)
+      const c1LeftP = c1.waitFor((m) => m.type === 'LEFT_ROOM', 'c1 LEFT_ROOM');
+      c1.send({ type: 'LEAVE_ROOM' });
+      await c1LeftP;
+
+      const s1 = await (await fetch(`http://127.0.0.1:${port}/api/stats/TX-SHOPW1`)).json();
+      expect(s1.stats.walletCoins).toBeGreaterThanOrEqual(80);
+
+      // Buy 1 coffee from winner shop (80 walletCoins)
+      const buyRes = await (
+        await fetch(`http://127.0.0.1:${port}/api/shop/buy`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ playerId: 'TX-SHOPW1', itemId: 'coffee', qty: 1 }),
+        })
+      ).json();
+      expect(buyRes.ok).toBe(true);
+      expect(buyRes.stats.inventory.coffee).toBe(1);
+
+      // Both rejoin a new room; c2 (previous loser) receives free spirit via WAITER_DELIVERY!
+      const id1R2P = c1.waitFor((m) => m.type === 'IDENTITY' && m.roomCode !== roomCode, 'c1 room2');
+      c1.send({
+        type: 'CREATE_ROOM',
+        name: 'ShopWinner',
+        playerToken: 'TX-SHOPW1',
+        config: { startingChips: 1000 },
+      });
+      const { roomCode: r2 } = await id1R2P;
+      const id2R2P = c2.waitFor((m) => m.type === 'IDENTITY' && m.roomCode === r2, 'c2 room2');
+      c2.send({ type: 'JOIN_ROOM', roomCode: r2, name: 'SackLoser', playerToken: 'TX-SACKL2' });
+      await id2R2P;
+
+      c1.send({ type: 'SIT_DOWN', seatIndex: 0 });
+      await c1.waitFor((m) => m.type === 'ROOM_STATE' && Boolean(m.view.seats[0]), 'c1 seated r2');
+
+      const spiritWaiterP = c1.waitFor(
+        (m) => m.type === 'WAITER_DELIVERY' && m.event.targetSeat === 1 && m.event.category === 'spirit',
+        'c2 gets free spirit via waiter'
+      );
+      c2.send({ type: 'SIT_DOWN', seatIndex: 1 });
+      await spiritWaiterP;
+
+      // c1 splashes coffee using FREE inventory first, then table chips on second throw
+      const chipsBeforeFirst = (
+        await c1.waitFor(
+          (m) => m.type === 'ROOM_STATE' && m.view.roomCode === r2 && Boolean(m.view.seats[0]),
+          'c1 chips in r2'
+        )
+      ).view.seats[0].chips;
+      const throw1P = c2.waitFor(
+        (m) => m.type === 'PROP_THROW' && m.event.itemId === 'coffee_splash',
+        'first coffee splash from inventory'
+      );
+      c1.send({ type: 'USE_PROP', targetSeatIndex: 1, itemId: 'coffee_splash' });
+      const throw1 = await throw1P;
+      expect(throw1.event.usedChips).toBe(false);
+
+      const throw2P = c2.waitFor(
+        (m) => m.type === 'PROP_THROW' && m.event.itemId === 'coffee_splash' && m.event.usedChips === true,
+        'second coffee splash paid with chips'
+      );
+      c1.send({ type: 'USE_PROP', targetSeatIndex: 1, itemId: 'coffee_splash' });
+      await throw2P;
+      const afterChips = await c1.waitFor(
+        (m) =>
+          m.type === 'ROOM_STATE' &&
+          m.view.roomCode === r2 &&
+          m.view.seats[0]?.chips === chipsBeforeFirst - 80,
+        'table chips deducted 80 on second throw'
+      );
+      expect(afterChips.view.seats[0].chips).toBe(chipsBeforeFirst - 80);
+
+      // c1 orders cocktail -> WAITER_DELIVERY
+      const cocktailWaiterP = c1.waitFor(
+        (m) => m.type === 'WAITER_DELIVERY' && m.event.targetSeat === 0 && m.event.category === 'cocktail',
+        'cocktail waiter delivery'
+      );
+      c1.send({ type: 'ORDER_COCKTAIL', drinkId: 'martini' });
+      await cocktailWaiterP;
+
+      // Fast-forward readyAt in test server room state and drink cocktail
+      const roomObj = srv.rooms.get(r2);
+      roomObj.state.seats[0].tableDrink.readyAt = Date.now() - 10;
+      c1.send({ type: 'DRINK_TABLE_DRINK' });
+      const drunkCocktail = await c1.waitFor(
+        (m) =>
+          m.type === 'ROOM_STATE' &&
+          m.view.roomCode === r2 &&
+          m.view.seats[0]?.drunkEffect?.category === 'cocktail',
+        'c1 drunk cocktail stabilized'
+      );
+      expect(drunkCocktail.view.seats[0].drunkEffect.stabilizeCheat).toBe(true);
+    } finally {
+      await c1.close();
+      await c2.close();
+    }
+  });
 });

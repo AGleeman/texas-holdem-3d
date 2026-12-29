@@ -14,164 +14,129 @@ export interface DevilExitOverlayProps {
   onFinish: () => void;
 }
 
-const EXIT_SPARKS = [
-  { left: '16%', delay: '0s', dur: '3.2s', size: 4 },
-  { left: '30%', delay: '0.6s', dur: '3.8s', size: 3 },
-  { left: '44%', delay: '1.1s', dur: '3.4s', size: 5 },
-  { left: '58%', delay: '0.4s', dur: '4.0s', size: 4 },
-  { left: '72%', delay: '0.9s', dur: '3.5s', size: 3 },
-  { left: '85%', delay: '1.4s', dur: '3.9s', size: 5 },
-];
-
 export const DevilExitOverlay: React.FC<DevilExitOverlayProps> = ({ data, onFinish }) => {
-  const [absorbed, setAbsorbed] = useState(false);
+  const [stage, setStage] = useState<'bonk' | 'sacked' | 'dragged'>('bonk');
 
   useEffect(() => {
-    setAbsorbed(false);
-    const t = window.setTimeout(() => setAbsorbed(true), 1950);
-    return () => window.clearTimeout(t);
+    setStage('bonk');
+    const t1 = window.setTimeout(() => setStage('sacked'), 1100);
+    const t2 = window.setTimeout(() => setStage('dragged'), 2300);
+    return () => {
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+    };
   }, [data]);
 
   const { playerName, seatNumber, netProfit, chips, dead, beheaded } = data;
   const line = beheaded
-    ? `「#${seatNumber} 号 ${playerName}，连头都输掉了……你的灵魂，我就不客气地收下了。」`
+    ? `「#${seatNumber} 号 ${playerName}，连头都输掉了，保镖只能把你装进麻袋一棍子敲晕拖走啦！」`
     : dead || chips <= 0
-    ? `「#${seatNumber} 号 ${playerName}，筹码归零，净亏 ${Math.abs(netProfit)}……愿赌服输，把你的灵魂留下吧。」`
-    : netProfit < 0
-    ? `「想就这么逃走吗，#${seatNumber} 号 ${playerName}？你还水下 ${netProfit} 呢……没有盈利，你的灵魂归我了。」`
-    : `「一分没赢就想转身离开？契约可不是这么写的，#${seatNumber} 号 ${playerName}……没有盈利，交出你的灵魂吧！」`;
+    ? `「#${seatNumber} 号 ${playerName} 输光了筹码（净亏 ${Math.abs(netProfit)}），保镖提着麻袋和木棍来了——砰！打晕拖走！」`
+    : `「#${seatNumber} 号 ${playerName} 还没赢钱就想溜（水下 ${netProfit}）？保安大叔举起木棍：砰！装进麻袋打包带走！」`;
 
   const profitText = netProfit > 0 ? `+${netProfit}` : `${netProfit}`;
 
   return (
     <div
-      className={`devil-exit-overlay ${absorbed ? 'is-absorbed' : ''}`}
+      className={`devil-exit-overlay sack-exit-overlay stage-${stage}`}
       role="dialog"
       aria-modal="true"
-      aria-label="魔鬼收走灵魂"
+      aria-label="输钱装进麻袋打晕带走"
     >
       <button type="button" className="intro-skip-btn" onClick={onFinish}>
         跳过动画 ⏭
       </button>
 
-      <div className="intro-sparks" aria-hidden="true">
-        {EXIT_SPARKS.map((sp, i) => (
-          <span
-            key={i}
-            className="intro-spark exit-spark-violet"
-            style={{
-              left: sp.left,
-              animationDelay: sp.delay,
-              animationDuration: sp.dur,
-              width: sp.size,
-              height: sp.size,
-            }}
-          />
-        ))}
-      </div>
+      <div className="sack-exit-stage">
+        <div className="sack-scene-art" aria-hidden="true">
+          <svg className="sack-svg" viewBox="0 0 360 190" fill="none">
+            {/* Ground shadow */}
+            <ellipse cx="180" cy="166" rx="110" ry="12" fill="rgba(0,0,0,0.45)" />
 
-      <div className="exit-devil-stage">
-        <div className="exit-scene-art" aria-hidden="true">
-          <div className="exit-soul-beam" />
-          <svg className="exit-devil-svg" viewBox="0 0 340 210" fill="none">
-            <defs>
-              <linearGradient id="exitBodyGrad" x1="170" y1="10" x2="170" y2="200" gradientUnits="userSpaceOnUse">
-                <stop offset="0%" stopColor="#2e0a1a" />
-                <stop offset="100%" stopColor="#09030a" />
-              </linearGradient>
-              <radialGradient id="exitEyeGlow" cx="50%" cy="50%" r="50%">
-                <stop offset="0%" stopColor="#fef08a" />
-                <stop offset="50%" stopColor="#ef4444" />
-                <stop offset="100%" stopColor="#7e22ce" stopOpacity="0" />
-              </radialGradient>
-            </defs>
+            {/* Phase 1: Stickman + bonking wooden club + BONK stars */}
+            <g className="sack-bonk-group">
+              {/* Stickman standing dazed */}
+              <circle cx="170" cy="74" r="22" fill="#f8fafc" stroke="#1e293b" strokeWidth="3" />
+              {/* Dizzy spiral eyes */}
+              <text x="159" y="79" fill="#0f172a" fontSize="13" fontWeight="bold">@</text>
+              <text x="171" y="79" fill="#0f172a" fontSize="13" fontWeight="bold">@</text>
+              <line x1="170" y1="96" x2="170" y2="138" stroke="#f8fafc" strokeWidth="8" strokeLinecap="round" />
+              <line x1="170" y1="108" x2="144" y2="124" stroke="#f8fafc" strokeWidth="6" strokeLinecap="round" />
+              <line x1="170" y1="108" x2="196" y2="124" stroke="#f8fafc" strokeWidth="6" strokeLinecap="round" />
+              <line x1="170" y1="138" x2="152" y2="164" stroke="#f8fafc" strokeWidth="6" strokeLinecap="round" />
+              <line x1="170" y1="138" x2="188" y2="164" stroke="#f8fafc" strokeWidth="6" strokeLinecap="round" />
 
-            <ellipse cx="170" cy="100" rx="120" ry="72" fill="#581c87" opacity="0.28" />
+              {/* Cartoon wooden club swinging down */}
+              <g className="sack-club">
+                <rect x="206" y="20" width="22" height="72" rx="10" transform="rotate(38 217 56)" fill="#92400e" stroke="#451a03" strokeWidth="3" />
+                <circle cx="204" cy="40" r="6" fill="#78350f" />
+              </g>
 
-            {/* Outstretched claws */}
-            <path
-              d="M95 130 C64 148, 44 176, 38 198 C56 184, 72 172, 92 162 M54 198 L72 168 M72 200 L88 172"
-              stroke="#c084fc"
-              strokeWidth="3.2"
-              strokeLinecap="round"
-            />
-            <path
-              d="M245 130 C276 148, 296 176, 302 198 C284 184, 268 172, 248 162 M286 198 L268 168 M268 200 L252 172"
-              stroke="#c084fc"
-              strokeWidth="3.2"
-              strokeLinecap="round"
-            />
+              {/* BONK comic burst */}
+              <g className="sack-bonk-burst">
+                <polygon
+                  points="170,18 178,34 196,28 184,42 200,52 181,52 178,68 168,54 150,62 158,46 142,36 160,36"
+                  fill="#facc15"
+                  stroke="#dc2626"
+                  strokeWidth="2.5"
+                />
+                <text x="148" y="49" fill="#991b1b" fontSize="14" fontWeight="900">BONK!</text>
+              </g>
+            </g>
 
-            {/* Curved horns */}
-            <path
-              d="M126 68 C100 50, 84 22, 102 6 C108 24, 122 38, 140 50 Z"
-              fill="url(#exitBodyGrad)"
-              stroke="#ef4444"
-              strokeWidth="2"
-            />
-            <path
-              d="M214 68 C240 50, 256 22, 238 6 C232 24, 218 38, 200 50 Z"
-              fill="url(#exitBodyGrad)"
-              stroke="#ef4444"
-              strokeWidth="2"
-            />
-
-            {/* Shoulders & cloak */}
-            <path
-              d="M72 198 C86 138, 120 118, 170 116 C220 118, 254 138, 268 198 Z"
-              fill="url(#exitBodyGrad)"
-              stroke="#7e22ce"
-              strokeWidth="2"
-            />
-
-            {/* Head */}
-            <path
-              d="M126 78 C126 48, 146 36, 170 36 C194 36, 214 48, 214 78 C214 112, 194 130, 170 134 C146 130, 126 112, 126 78 Z"
-              fill="url(#exitBodyGrad)"
-              stroke="#dc2626"
-              strokeWidth="2.2"
-            />
-
-            {/* Eyes */}
-            <ellipse cx="149" cy="80" rx="18" ry="12" fill="url(#exitEyeGlow)" opacity="0.85" />
-            <ellipse cx="191" cy="80" rx="18" ry="12" fill="url(#exitEyeGlow)" opacity="0.85" />
-            <path d="M136 78 L161 83 L154 88 L139 84 Z" fill="#fef08a" />
-            <path d="M204 78 L179 83 L186 88 L201 84 Z" fill="#fef08a" />
-
-            {/* Open devouring grin */}
-            <path
-              d="M144 106 Q170 124 196 106 Q170 112 144 106 Z"
-              fill="#0f0412"
-              stroke="#f59e0b"
-              strokeWidth="2"
-            />
+            {/* Phase 2 & 3: Tied burlap sack wobbling and being whisked away by getaway car */}
+            <g className="sack-bag-group">
+              {/* Getaway car visible in phase 3 */}
+              <g className="sack-getaway-car">
+                <rect x="242" y="114" width="96" height="36" rx="8" fill="#dc2626" stroke="#7f1d1d" strokeWidth="2.5" />
+                <path d="M256 114 L270 92 H316 L332 114 Z" fill="#ef4444" stroke="#7f1d1d" strokeWidth="2.5" />
+                <rect x="272" y="96" width="22" height="14" rx="2" fill="#bae6fd" />
+                <rect x="298" y="96" width="18" height="14" rx="2" fill="#bae6fd" />
+                <circle cx="264" cy="152" r="11" fill="#0f172a" stroke="#94a3b8" strokeWidth="2.5" />
+                <circle cx="316" cy="152" r="11" fill="#0f172a" stroke="#94a3b8" strokeWidth="2.5" />
+                <circle cx="337" cy="128" r="4.5" fill="#fef08a" />
+              </g>
+              {/* Drag rope */}
+              <path d="M214 114 Q232 118 244 126" stroke="#d6d3d1" strokeWidth="4" strokeDasharray="5 3" />
+              {/* Burlap sack body */}
+              <path
+                d="M148 80 C122 102, 118 158, 175 162 C232 166, 232 108, 206 80 L216 58 L190 68 L176 54 L164 68 L140 58 Z"
+                fill="#b4834e"
+                stroke="#6b4423"
+                strokeWidth="3.5"
+                strokeLinejoin="round"
+              />
+              {/* Rope tie */}
+              <ellipse cx="177" cy="79" rx="30" ry="6" fill="#78350f" stroke="#451a03" strokeWidth="2" />
+              {/* Patch */}
+              <rect x="164" y="114" width="26" height="22" rx="4" fill="#d6a56e" stroke="#6b4423" strokeWidth="2" />
+              <text x="168" y="130" fill="#451a03" fontSize="12" fontWeight="bold">#{seatNumber}</text>
+              {/* Orbiting dizzy stars */}
+              <text x="132" y="46" fill="#fde047" fontSize="18">★</text>
+              <text x="206" y="42" fill="#facc15" fontSize="16">✦</text>
+              <text x="168" y="34" fill="#fef08a" fontSize="14">★</text>
+              {/* Cartoon dust puffs */}
+              <circle cx="106" cy="154" r="11" fill="rgba(226,232,240,0.45)" />
+              <circle cx="88" cy="158" r="8" fill="rgba(226,232,240,0.35)" />
+            </g>
           </svg>
-
-          {/* Rising blue soul orb drawn up from the cracked brand seal */}
-          <div className="exit-soul-orb">
-            <span className="exit-soul-core" />
-          </div>
-
-          <div className="exit-brand-cracked">
-            <svg viewBox="0 0 120 120" className="exit-crack-svg">
-              <circle cx="60" cy="60" r="52" stroke="#ef4444" strokeWidth="3" strokeDasharray="8 6" opacity="0.7" />
-              <circle cx="60" cy="60" r="42" stroke="#a855f7" strokeWidth="2.5" opacity="0.85" />
-              <path d="M36 26 L56 54 L46 66 L74 96" stroke="#c084fc" strokeWidth="2.2" fill="none" opacity="0.9" />
-            </svg>
-            <span className="exit-brand-num">#{seatNumber}</span>
-          </div>
         </div>
 
-        <div className="exit-verdict-box">
-          <div className="exit-verdict-stamp">灵魂已被魔鬼收走</div>
+        <div className="exit-verdict-box sack-verdict-box">
+          <div className="exit-verdict-stamp sack-verdict-stamp">
+            装进麻袋 · 棍子打晕带走！
+          </div>
           <p className="exit-verdict-line">{line}</p>
+          <p className="sack-spirit-tip">
+            酒保悄悄塞给你一张纸条：下次入座将免费赠送一杯烈酒（可能会为这场牌局加一点好运）……
+          </p>
           <div className="exit-verdict-meta">
-            烙印 <strong>#{seatNumber}</strong> · 最终筹码 <strong className="gold-text">{chips}</strong> · 净盈亏{' '}
+            座位 <strong>#{seatNumber}</strong> · 最终筹码 <strong className="gold-text">{chips}</strong> · 净盈亏{' '}
             <strong className={netProfit < 0 ? 'profit-down' : 'profit-even'}>{profitText}</strong>
           </div>
           <div className="exit-verdict-actions">
             <button type="button" className="btn btn-gold btn-lg intro-btn" onClick={onFinish}>
-              接受命运 · 返回大厅
+              爬出麻袋 · 返回大厅
             </button>
           </div>
         </div>

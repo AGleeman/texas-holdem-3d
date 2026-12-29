@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { BodyPartKey, BodyParts, Card, HoldPose } from '../engine/types.js';
+import type { BodyPartKey, BodyParts, Card, HoldPose, PropItemId } from '../engine/types.js';
 import { getCardBackTexture, getCardFaceTexture } from './CardTexture.js';
 
 interface FlyingPiece {
@@ -62,6 +62,122 @@ function makeMiniCardPair(): THREE.Group {
   return group;
 }
 
+function makeEggSplatDecals(): { headSplat: THREE.Group; torsoSplat: THREE.Group; mats: THREE.MeshStandardMaterial[] } {
+  const whiteMat = new THREE.MeshStandardMaterial({
+    color: 0xfefce8,
+    roughness: 0.25,
+    transparent: true,
+    opacity: 0.96,
+  });
+  const yolkMat = new THREE.MeshStandardMaterial({
+    color: 0xf59e0b,
+    roughness: 0.16,
+    metalness: 0.05,
+    transparent: true,
+    opacity: 0.98,
+  });
+
+  const headSplat = new THREE.Group();
+  const hWhite = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 8), whiteMat);
+  hWhite.scale.set(1.15, 0.28, 1.0);
+  hWhite.position.set(0.05, 0.305, 0.06);
+  const hYolk = new THREE.Mesh(new THREE.SphereGeometry(0.055, 10, 8), yolkMat);
+  hYolk.scale.set(1.0, 0.65, 1.0);
+  hYolk.position.set(0.05, 0.325, 0.07);
+  const hDrip1 = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.022, 0.16, 6), yolkMat);
+  hDrip1.position.set(0.09, 0.13, 0.185);
+  hDrip1.rotation.z = -0.15;
+  const hDrip2 = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.016, 0.11, 6), whiteMat);
+  hDrip2.position.set(0.02, 0.145, 0.192);
+  headSplat.add(hWhite, hYolk, hDrip1, hDrip2);
+  headSplat.visible = false;
+
+  const torsoSplat = new THREE.Group();
+  const tWhite = new THREE.Mesh(new THREE.SphereGeometry(0.078, 10, 8), whiteMat);
+  tWhite.scale.set(1.05, 1.25, 0.35);
+  tWhite.position.set(-0.02, 0.42, 0.068);
+  const tYolk = new THREE.Mesh(new THREE.SphereGeometry(0.036, 8, 8), yolkMat);
+  tYolk.scale.set(1, 1, 0.5);
+  tYolk.position.set(-0.01, 0.435, 0.085);
+  const tDrip = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.016, 0.18, 6), yolkMat);
+  tDrip.position.set(-0.01, 0.31, 0.076);
+  torsoSplat.add(tWhite, tYolk, tDrip);
+  torsoSplat.visible = false;
+
+  return { headSplat, torsoSplat, mats: [whiteMat, yolkMat] };
+}
+
+function makeCoffeeStainDecals(): { headStain: THREE.Group; torsoStain: THREE.Group; mats: THREE.MeshStandardMaterial[] } {
+  const darkMat = new THREE.MeshStandardMaterial({
+    color: 0x3b1f0e,
+    roughness: 0.72,
+    transparent: true,
+    opacity: 0.92,
+  });
+  const splashMat = new THREE.MeshStandardMaterial({
+    color: 0x6b3b1e,
+    roughness: 0.65,
+    transparent: true,
+    opacity: 0.85,
+  });
+
+  const headStain = new THREE.Group();
+  const c1 = new THREE.Mesh(new THREE.SphereGeometry(0.055, 8, 8), darkMat);
+  c1.scale.set(1.1, 0.75, 0.25);
+  c1.position.set(-0.085, -0.02, 0.185);
+  const c2 = new THREE.Mesh(new THREE.SphereGeometry(0.03, 7, 7), splashMat);
+  c2.scale.set(1, 1.3, 0.25);
+  c2.position.set(0.08, -0.04, 0.188);
+  const c3 = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.014, 0.09, 6), darkMat);
+  c3.position.set(-0.075, -0.09, 0.175);
+  headStain.add(c1, c2, c3);
+  headStain.visible = false;
+
+  const torsoStain = new THREE.Group();
+  const specs: Array<[number, number, number, number, number, THREE.MeshStandardMaterial]> = [
+    [0, 0.44, 0.068, 0.068, 0.095, darkMat],
+    [0.045, 0.34, 0.062, 0.042, 0.065, splashMat],
+    [-0.045, 0.28, 0.062, 0.038, 0.058, darkMat],
+    [0.01, 0.19, 0.066, 0.05, 0.07, splashMat],
+    [-0.02, 0.52, 0.065, 0.035, 0.045, splashMat],
+  ];
+  for (const [x, y, z, rx, ry, mat] of specs) {
+    const blot = new THREE.Mesh(new THREE.SphereGeometry(1, 8, 6), mat);
+    blot.scale.set(rx, ry, 0.022);
+    blot.position.set(x, y, z);
+    torsoStain.add(blot);
+  }
+  const drip = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.015, 0.22, 6), darkMat);
+  drip.position.set(0.018, 0.31, 0.072);
+  torsoStain.add(drip);
+  torsoStain.visible = false;
+
+  return { headStain, torsoStain, mats: [darkMat, splashMat] };
+}
+
+function makePoshTeacup(): THREE.Group {
+  const g = new THREE.Group();
+  const porcelain = new THREE.MeshStandardMaterial({ color: 0xfefce8, roughness: 0.2, metalness: 0.05 });
+  const goldTrim = new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.3, metalness: 0.55 });
+  const teaMat = new THREE.MeshStandardMaterial({ color: 0x5c2c16, roughness: 0.2 });
+
+  const saucer = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.05, 0.012, 12), porcelain);
+  const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.032, 0.055, 12), porcelain);
+  cup.position.y = 0.032;
+  const rim = new THREE.Mesh(new THREE.TorusGeometry(0.045, 0.004, 6, 12), goldTrim);
+  rim.rotation.x = Math.PI / 2;
+  rim.position.y = 0.059;
+  const tea = new THREE.Mesh(new THREE.CircleGeometry(0.04, 12), teaMat);
+  tea.rotation.x = -Math.PI / 2;
+  tea.position.y = 0.055;
+  const handle = new THREE.Mesh(new THREE.TorusGeometry(0.018, 0.0045, 6, 10, Math.PI * 1.25), goldTrim);
+  handle.rotation.z = -Math.PI * 0.62;
+  handle.position.set(0.044, 0.034, 0);
+  g.add(saucer, cup, rim, tea, handle);
+  g.visible = false;
+  return g;
+}
+
 export class StickmanRig {
   public readonly root = new THREE.Group();
   public readonly chairGroup = new THREE.Group();
@@ -111,19 +227,39 @@ export class StickmanRig {
   private dealFlicks = 3;
   private nodRemaining = 0;
   private flyingPieces: FlyingPiece[] = [];
+  private stickMat: THREE.MeshStandardMaterial;
+  private hatMat: THREE.MeshStandardMaterial | null = null;
   private baseAccentMat: THREE.MeshStandardMaterial;
   private currentPose: HoldPose = 'right_hand';
   private hasNose = true;
   private hasRightEye = true;
   private hasLeftEye = true;
+  private hasRightHand = true;
+  private hasLeftHand = true;
   private folded = false;
   private dead = false;
   private isTurn = false;
   private phaseOffset: number;
 
+  // Seated prop reactions & persistent stains (never knocks over chair)
+  private eggHeadSplat: THREE.Group;
+  private eggTorsoSplat: THREE.Group;
+  private eggMats: THREE.MeshStandardMaterial[];
+  private coffeeHeadStain: THREE.Group;
+  private coffeeTorsoStain: THREE.Group;
+  private coffeeMats: THREE.MeshStandardMaterial[];
+  private rightPoshCup: THREE.Group;
+  private leftPoshCup: THREE.Group;
+  private eggStainRemaining = 0;
+  private coffeeStainRemaining = 0;
+  private reactionKind: 'none' | 'scratch_head' | 'egg_splat' | 'happy_flower' | 'posh_coffee' | 'coffee_dirty' = 'none';
+  private reactionRemaining = 0;
+  private reactionDuration = 0;
+
   constructor(seatIndex: number, isDealer = false) {
     this.phaseOffset = seatIndex * 1.17;
     const stickMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.45, metalness: 0.08 });
+    this.stickMat = stickMat;
     const darkMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.5 });
     const accentColor = isDealer ? 0x15803d : SEAT_COLORS[seatIndex % SEAT_COLORS.length];
     this.baseAccentMat = new THREE.MeshStandardMaterial({ color: accentColor, roughness: 0.5 });
@@ -221,6 +357,21 @@ export class StickmanRig {
       bowR.rotation.z = Math.PI / 2;
       bowR.position.set(0.045, 0.63, 0.11);
       this.bodyPivot.add(bowL, bowR);
+    } else {
+      // Low-poly customizable casino hat for every player stickman
+      this.hatMat = new THREE.MeshStandardMaterial({ color: accentColor, roughness: 0.5, metalness: 0.06 });
+      const hatGroup = new THREE.Group();
+      hatGroup.position.set(0, 0.165, 0);
+      const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.27, 0.28, 0.025, 18), this.hatMat);
+      const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.145, 0.185, 0.175, 16), this.hatMat);
+      crown.position.y = 0.095;
+      const ribbon = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.186, 0.19, 0.036, 16),
+        new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.45 })
+      );
+      ribbon.position.y = 0.034;
+      hatGroup.add(brim, crown, ribbon);
+      this.headGroup.add(hatGroup);
     }
 
     this.bodyPivot.add(this.headGroup);
@@ -295,6 +446,39 @@ export class StickmanRig {
     this.heldCardMeshes = this.heldCardsGroup.children as THREE.Mesh[];
     this.bodyPivot.add(this.heldCardsGroup);
     if (isDealer) this.heldCardsGroup.visible = false;
+
+    // Persistent seated stain decals
+    const eggDecals = makeEggSplatDecals();
+    this.eggHeadSplat = eggDecals.headSplat;
+    this.eggTorsoSplat = eggDecals.torsoSplat;
+    this.eggMats = eggDecals.mats;
+    this.headGroup.add(this.eggHeadSplat);
+    this.bodyPivot.add(this.eggTorsoSplat);
+
+    const coffeeDecals = makeCoffeeStainDecals();
+    this.coffeeHeadStain = coffeeDecals.headStain;
+    this.coffeeTorsoStain = coffeeDecals.torsoStain;
+    this.coffeeMats = coffeeDecals.mats;
+    this.headGroup.add(this.coffeeHeadStain);
+    this.bodyPivot.add(this.coffeeTorsoStain);
+
+    // British tea-time porcelain teacup for polite coffee gifts
+    this.rightPoshCup = makePoshTeacup();
+    this.rightPoshCup.position.set(-0.11, -0.29, 0.42);
+    this.rightHandGroup.add(this.rightPoshCup);
+    this.leftPoshCup = makePoshTeacup();
+    this.leftPoshCup.position.set(0.11, -0.29, 0.42);
+    this.leftHandGroup.add(this.leftPoshCup);
+  }
+
+  public applyAppearance(bodyColor?: string, hatColor?: string): void {
+    if (bodyColor) {
+      this.stickMat.color.set(bodyColor);
+    }
+    if (hatColor && this.hatMat) {
+      this.hatMat.color.set(hatColor);
+      this.baseAccentMat.color.set(hatColor);
+    }
   }
 
   public applyState(
@@ -311,6 +495,8 @@ export class StickmanRig {
     this.hasNose = parts.nose;
     this.hasRightEye = parts.rightEye;
     this.hasLeftEye = parts.leftEye;
+    this.hasRightHand = parts.rightHand;
+    this.hasLeftHand = parts.leftHand;
     this.folded = folded;
     this.isTurn = isTurn;
     this.dead = dead;
@@ -394,6 +580,33 @@ export class StickmanRig {
 
   public triggerNod(): void {
     this.nodRemaining = 0.75;
+  }
+
+  public triggerPropReaction(itemId: PropItemId): void {
+    if (this.dead) return;
+    if (itemId === 'slipper') {
+      this.reactionKind = 'scratch_head';
+      this.reactionDuration = 2.4;
+      this.reactionRemaining = 2.4;
+    } else if (itemId === 'egg') {
+      this.reactionKind = 'egg_splat';
+      this.reactionDuration = 1.65;
+      this.reactionRemaining = 1.65;
+      this.eggStainRemaining = 28;
+    } else if (itemId === 'flower') {
+      this.reactionKind = 'happy_flower';
+      this.reactionDuration = 2.25;
+      this.reactionRemaining = 2.25;
+    } else if (itemId === 'coffee') {
+      this.reactionKind = 'posh_coffee';
+      this.reactionDuration = 2.85;
+      this.reactionRemaining = 2.85;
+    } else if (itemId === 'coffee_splash') {
+      this.reactionKind = 'coffee_dirty';
+      this.reactionDuration = 1.75;
+      this.reactionRemaining = 1.75;
+      this.coffeeStainRemaining = 25;
+    }
   }
 
   public triggerBetPush(durationSec = 0.42): void {
@@ -526,6 +739,108 @@ export class StickmanRig {
       this.noseMesh.scale.set(1, 1, 1);
       this.heldCardsGroup.position.copy(this.baseCardsPos);
       this.heldCardsGroup.rotation.copy(this.baseCardsRot);
+      this.mouthMesh.scale.set(1, 1, 1);
+      this.rightPoshCup.visible = false;
+      this.leftPoshCup.visible = false;
+
+      // Update persistent seated stain decals (egg yolk/white & splashed coffee)
+      if (this.eggStainRemaining > 0) {
+        this.eggStainRemaining = Math.max(0, this.eggStainRemaining - dt);
+        const fade = this.eggStainRemaining < 3 ? this.eggStainRemaining / 3 : 1;
+        this.eggHeadSplat.visible = true;
+        this.eggTorsoSplat.visible = true;
+        this.eggMats[0].opacity = 0.96 * fade;
+        this.eggMats[1].opacity = 0.98 * fade;
+      } else {
+        this.eggHeadSplat.visible = false;
+        this.eggTorsoSplat.visible = false;
+      }
+
+      if (this.coffeeStainRemaining > 0) {
+        this.coffeeStainRemaining = Math.max(0, this.coffeeStainRemaining - dt);
+        const fade = this.coffeeStainRemaining < 3 ? this.coffeeStainRemaining / 3 : 1;
+        this.coffeeHeadStain.visible = true;
+        this.coffeeTorsoStain.visible = true;
+        this.coffeeMats[0].opacity = 0.92 * fade;
+        this.coffeeMats[1].opacity = 0.85 * fade;
+      } else {
+        this.coffeeHeadStain.visible = false;
+        this.coffeeTorsoStain.visible = false;
+      }
+
+      // Seated non-knockover prop reactions (never overrides active card-holding limb during cheat twitch)
+      if (this.reactionRemaining > 0) {
+        this.reactionRemaining = Math.max(0, this.reactionRemaining - dt);
+        const p = 1 - this.reactionRemaining / Math.max(0.01, this.reactionDuration);
+        const env = Math.sin(p * Math.PI);
+        const holdingRight = this.currentPose === 'right_hand';
+        const holdingLeft = this.currentPose === 'left_hand';
+        const canUseLeft = this.hasLeftHand && !(holdingLeft && this.twitchRemaining > 0) && !holdingLeft;
+        const canUseRight = this.hasRightHand && !(holdingRight && this.twitchRemaining > 0) && !holdingRight;
+        const freeArm: 'left' | 'right' | 'none' = canUseLeft ? 'left' : canUseRight ? 'right' : 'none';
+
+        if (this.reactionKind === 'scratch_head') {
+          this.headGroup.rotation.z = 0.14 * env + Math.sin(p * 18) * 0.04 * env;
+          this.headGroup.rotation.y = Math.sin(p * 10) * 0.14 * env;
+          if (freeArm === 'left') {
+            this.leftArmPivot.rotation.x = -2.05 * env;
+            this.leftArmPivot.rotation.z = (-0.28 + Math.sin(p * 26) * 0.14) * env;
+          } else if (freeArm === 'right') {
+            this.rightArmPivot.rotation.x = -2.05 * env;
+            this.rightArmPivot.rotation.z = (0.28 + Math.sin(p * 26) * 0.14) * env;
+          }
+        } else if (this.reactionKind === 'egg_splat') {
+          // Brief startled flinch + baffled tilt while yolk drips down head/chest
+          this.headGroup.rotation.x = -0.18 * Math.sin(Math.min(1, p * 2.5) * Math.PI);
+          this.headGroup.rotation.z = Math.sin(p * 12) * 0.12 * env;
+          if (freeArm === 'left') {
+            this.leftArmPivot.rotation.x = -1.75 * env;
+            this.leftArmPivot.rotation.z = (-0.22 + Math.sin(p * 18) * 0.09) * env;
+          } else if (freeArm === 'right') {
+            this.rightArmPivot.rotation.x = -1.75 * env;
+            this.rightArmPivot.rotation.z = (0.22 + Math.sin(p * 18) * 0.09) * env;
+          }
+        } else if (this.reactionKind === 'happy_flower') {
+          const hop = Math.abs(Math.sin(p * Math.PI * 4)) * 0.055 * env;
+          this.bodyPivot.position.y = 0.54 + hop;
+          this.headGroup.rotation.z = Math.sin(p * Math.PI * 4) * 0.14 * env;
+          this.mouthMesh.scale.set(1 + 0.45 * env, 1 + 0.65 * env, 1);
+          if (freeArm === 'left') {
+            this.leftArmPivot.rotation.x = -1.85 * env;
+            this.leftArmPivot.rotation.z = (0.35 + Math.sin(p * Math.PI * 8) * 0.25) * env;
+          } else if (freeArm === 'right') {
+            this.rightArmPivot.rotation.x = -1.85 * env;
+            this.rightArmPivot.rotation.z = (-0.35 + Math.sin(p * Math.PI * 8) * 0.25) * env;
+          }
+        } else if (this.reactionKind === 'posh_coffee') {
+          // British tea-time elegance: upright posture, refined head tilt, slow graceful sip
+          const lift = Math.min(1, p < 0.28 ? p / 0.28 : p > 0.75 ? (1 - p) / 0.25 : 1);
+          const sip = p > 0.35 && p < 0.68 ? Math.sin(((p - 0.35) / 0.33) * Math.PI) : 0;
+          this.bodyPivot.rotation.x = THREE.MathUtils.lerp(this.baseBodyX, -0.08, lift);
+          this.headGroup.rotation.z = -0.14 * lift;
+          this.headGroup.rotation.x = 0.08 * sip - 0.06 * lift;
+          this.mouthMesh.scale.set(0.85, 1.1, 1);
+          if (freeArm === 'left') {
+            this.leftPoshCup.visible = true;
+            this.leftArmPivot.rotation.x = -(0.65 + 0.72 * sip) * lift;
+            this.leftArmPivot.rotation.z = -0.2 * lift;
+            this.leftPoshCup.rotation.x = -0.25 * sip;
+          } else if (freeArm === 'right') {
+            this.rightPoshCup.visible = true;
+            this.rightArmPivot.rotation.x = -(0.65 + 0.72 * sip) * lift;
+            this.rightArmPivot.rotation.z = 0.2 * lift;
+            this.rightPoshCup.rotation.x = -0.25 * sip;
+          }
+        } else if (this.reactionKind === 'coffee_dirty') {
+          // Mild cringe & disgusted shake while espresso stains cling to shirt/face
+          this.bodyPivot.rotation.x = this.baseBodyX + 0.12 * env;
+          this.headGroup.rotation.y = Math.sin(p * Math.PI * 6) * 0.24 * env;
+          this.mouthMesh.scale.set(0.75, 1.5, 1);
+        }
+      } else {
+        this.reactionKind = 'none';
+        this.bodyPivot.position.y = 0.54;
+      }
 
       if (this.twitchRemaining > 0) {
         this.twitchRemaining = Math.max(0, this.twitchRemaining - dt);
@@ -619,10 +934,12 @@ export class StickmanRig {
       if (this.nodRemaining > 0) {
         this.nodRemaining = Math.max(0, this.nodRemaining - dt);
         this.headGroup.rotation.x = Math.sin(this.nodRemaining * Math.PI * 3.5) * 0.14;
-      } else if (this.currentPose === 'mouth') {
-        this.headGroup.rotation.x = 0.34;
-      } else {
-        this.headGroup.rotation.x = 0;
+      } else if (this.reactionRemaining <= 0) {
+        if (this.currentPose === 'mouth') {
+          this.headGroup.rotation.x = 0.34;
+        } else {
+          this.headGroup.rotation.x = 0;
+        }
       }
     }
 

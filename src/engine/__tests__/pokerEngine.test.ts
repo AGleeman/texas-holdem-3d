@@ -26,6 +26,7 @@ import {
   callObjection,
   computeCarryoverBank,
   createRoomState,
+  drinkTableDrink,
   exchangeBodyPartForChips,
   getMaxCarryoverChips,
   handleBetAction,
@@ -34,10 +35,12 @@ import {
   kickPlayer,
   leaveRoom,
   markPlayerDisconnected,
+  orderCocktail,
   redeemBodyPart,
   resetGame,
   resolveCheatBribe,
   resolveCheatSwap,
+  serveFreeSpirit,
   sitDown,
   specifyBribeDeal,
   standUp,
@@ -47,7 +50,13 @@ import {
   startNextHand,
   toggleReady,
   updateConfig,
+  updatePlayerAppearance,
+  useTableProp,
 } from '../pokerEngine.js';
+import {
+  COCKTAIL_DURATION_MS,
+  SPIRIT_DURATION_MS,
+} from '../items.js';
 import type { Card } from '../types.js';
 
 function c(id: string): Card {
@@ -708,5 +717,94 @@ describe('pokerEngine lifecycle, dealing-only bribe, objection, and beheading', 
     expect(st.seats[0]!.carryoverChips).toBe(100);
     expect(st.seats[0]!.chips).toBe(1100);
     expect(buildClientView(st, 'p1').seats[0]!.netProfit).toBe(0);
+  });
+
+  it('stabilizes QTE on cocktails (1 min), applies deceptive non-stabilized spirits (3 min), and auto-gifts losing players', () => {
+    const parts = createFullBodyParts();
+    parts.rightHand = false;
+    parts.leftHand = false;
+    parts.rightFoot = false;
+    parts.leftFoot = false;
+
+    const normalDiff = getQteDifficulty(parts, false);
+    const stabDiff = getQteDifficulty(parts, true);
+    expect(stabDiff.jitterPx).toBeLessThan(normalDiff.jitterPx);
+    expect(stabDiff.swayPx).toBeLessThan(normalDiff.swayPx);
+    expect(stabDiff.rotateDeg).toBeLessThan(normalDiff.rotateDeg);
+    expect(stabDiff.speedMultiplier).toBeLessThan(normalDiff.speedMultiplier);
+
+    const normalZone = computeBribeZoneWidth(100, 20, 'mouth', false);
+    const stabZone = computeBribeZoneWidth(100, 20, 'mouth', true);
+    expect(stabZone).toBeGreaterThan(normalZone);
+
+    const st = createRoomState('BAR1', 'p1', 'Winner', { startingChips: 1000 });
+    joinRoom(st, 'p2', 'Loser');
+    sitDown(st, 'p1', 0);
+    sitDown(st, 'p2', 1);
+
+    // Order cocktail -> deducts 120 chips & emits waiterDelivery
+    const orderRes = orderCocktail(st, 'p1', 'martini');
+    expect(orderRes.ok).toBe(true);
+    expect(orderRes.effects?.waiterDelivery?.drinkName).toBe('马提尼');
+    expect(st.seats[0]!.chips).toBe(880);
+    // Cannot drink before waiter arrives
+    expect(drinkTableDrink(st, 'p1').ok).toBe(false);
+    // Simulate arrival
+    st.seats[0]!.tableDrink!.readyAt = Date.now() - 10;
+    expect(drinkTableDrink(st, 'p1').ok).toBe(true);
+    expect(st.seats[0]!.drunkEffect?.stabilizeCheat).toBe(true);
+    expect(st.seats[0]!.drunkEffect!.endsAt - st.seats[0]!.drunkEffect!.startedAt).toBe(COCKTAIL_DURATION_MS);
+
+    // Free spirit has deceptive luck hint and 3-min non-stabilized dizziness
+    const spiritRes = serveFreeSpirit(st, 'p2', 'vodka');
+    expect(spiritRes.ok).toBe(true);
+    expect(st.seats[1]!.tableDrink?.effectHint).toBe('可能会为这场牌局加一点好运');
+    st.seats[1]!.tableDrink!.readyAt = Date.now() - 10;
+    expect(drinkTableDrink(st, 'p2').ok).toBe(true);
+    expect(st.seats[1]!.drunkEffect?.stabilizeCheat).toBe(false);
+    expect(st.seats[1]!.drunkEffect!.endsAt - st.seats[1]!.drunkEffect!.startedAt).toBe(SPIRIT_DURATION_MS);
+
+    // After showdown, losing human automatically receives a free spirit
+    st.seats[1]!.drunkEffect = null;
+    st.seats[1]!.tableDrink = null;
+    expect(startGame(st, 'p1', () => 0.3, true).ok).toBe(true);
+    const folder = st.seats[st.currentTurnSeatIndex!]!;
+    expect(handleBetAction(st, folder.playerId, 'FOLD').ok).toBe(true);
+    expect(st.street).toBe('SHOWDOWN');
+    expect(folder.tableDrink?.category).toBe('spirit');
+    expect(folder.tableDrink?.effectHint).toBe('可能会为这场牌局加一点好运');
+  });
+
+  it('supports all 5 prop interactions (chips vs free inventory) and persists stickman body/hat colors', () => {
+    const st = createRoomState('PROP', 'p1', 'Alice', { startingChips: 1000 });
+    joinRoom(st, 'p2', 'Bob');
+    sitDown(st, 'p1', 0);
+    sitDown(st, 'p2', 1);
+
+    // Free from inventory does not deduct chips
+    const freeRes = useTableProp(st, 'p1', 1, 'flower', true);
+    expect(freeRes.ok).toBe(true);
+    expect(freeRes.effects?.propThrow?.itemId).toBe('flower');
+    expect(freeRes.effects?.propThrow?.usedChips).toBe(false);
+    expect(st.seats[0]!.chips).toBe(1000);
+
+    // Direct chip usage works for coffee, coffee_splash, egg, slipper
+    expect(useTableProp(st, 'p1', 1, 'coffee', false).ok).toBe(true); // -80
+    expect(useTableProp(st, 'p1', 1, 'coffee_splash', false).ok).toBe(true); // -80
+    expect(useTableProp(st, 'p1', 1, 'egg', false).ok).toBe(true); // -60
+    expect(useTableProp(st, 'p1', 1, 'slipper', false).ok).toBe(true); // -120
+    expect(st.seats[0]!.chips).toBe(1000 - 80 - 80 - 60 - 120);
+
+    // Appearance rejects invalid hex and updates valid colors, preserved across resetGame
+    expect(updatePlayerAppearance(st, 'p1', { bodyColor: 'not-a-color' }).ok).toBe(false);
+    const appRes = updatePlayerAppearance(st, 'p1', { bodyColor: '#7dd3fc', hatColor: '#ec4899' });
+    expect(appRes.ok).toBe(true);
+    expect(st.seats[0]!.bodyColor).toBe('#7dd3fc');
+    expect(st.seats[0]!.hatColor).toBe('#ec4899');
+
+    expect(resetGame(st, 'p1').ok).toBe(true);
+    const view = buildClientView(st, 'p1');
+    expect(view.seats[0]!.bodyColor).toBe('#7dd3fc');
+    expect(view.seats[0]!.hatColor).toBe('#ec4899');
   });
 });

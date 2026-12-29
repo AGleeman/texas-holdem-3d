@@ -20,6 +20,9 @@ interface ActionBarProps {
   onOpenSwapQte: () => void;
   onOpenBribeQte: () => void;
   onOpenObjection: () => void;
+  onOpenInteract: () => void;
+  onOpenAppearance: () => void;
+  onDrinkTableDrink: () => void;
 }
 
 export const ActionBar: React.FC<ActionBarProps> = ({
@@ -40,6 +43,9 @@ export const ActionBar: React.FC<ActionBarProps> = ({
   onOpenSwapQte,
   onOpenBribeQte,
   onOpenObjection,
+  onOpenInteract,
+  onOpenAppearance,
+  onDrinkTableDrink,
 }) => {
   const selfSeat = view.seats.find((s) => s?.isSelf) ?? null;
   const seatedPlayers = view.seats.filter((s) => s !== null);
@@ -52,6 +58,14 @@ export const ActionBar: React.FC<ActionBarProps> = ({
   const [showForceStartModal, setShowForceStartModal] = useState(false);
   const [dealNow, setDealNow] = useState(() => Date.now());
   const [turnNow, setTurnNow] = useState(() => Date.now());
+  const [drinkNow, setDrinkNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!selfSeat?.tableDrink && !selfSeat?.drunkEffect) return;
+    setDrinkNow(Date.now());
+    const id = window.setInterval(() => setDrinkNow(Date.now()), 500);
+    return () => window.clearInterval(id);
+  }, [selfSeat?.tableDrink, selfSeat?.drunkEffect]);
 
   useEffect(() => {
     if (view.autoDealAt === null) return;
@@ -171,8 +185,56 @@ export const ActionBar: React.FC<ActionBarProps> = ({
 
   if (isGameOver) return null;
 
+  const activeDrink = selfSeat && !isDead ? selfSeat.tableDrink : null;
+  const drinkReady = Boolean(activeDrink && drinkNow >= activeDrink.readyAt);
+  const activeDrunk =
+    selfSeat && !isDead && selfSeat.drunkEffect && drinkNow < selfSeat.drunkEffect.endsAt
+      ? selfSeat.drunkEffect
+      : null;
+  const drunkSecLeft = activeDrunk
+    ? Math.max(0, Math.ceil((activeDrunk.endsAt - drinkNow) / 1000))
+    : 0;
+  const drunkTimeLabel = `${Math.floor(drunkSecLeft / 60)}:${String(drunkSecLeft % 60).padStart(2, '0')}`;
+
   return (
     <div className="bottom-dock">
+      {activeDrunk && (
+        <div className={`drunk-pill ${activeDrunk.stabilizeCheat ? 'is-cocktail' : 'is-spirit'}`}>
+          <span>
+            🥴 {activeDrunk.category === 'cocktail' ? '微醺眩晕' : '烈酒眩晕'} · {activeDrunk.drinkName}（剩 {drunkTimeLabel}）
+          </span>
+          {activeDrunk.stabilizeCheat && (
+            <span className="drunk-stab-badge">出千稳定</span>
+          )}
+        </div>
+      )}
+
+      {activeDrink && (
+        <div className={`drink-banner ${activeDrink.category === 'cocktail' ? 'is-cocktail' : 'is-spirit'}`}>
+          {!drinkReady ? (
+            <span>
+              🎩 服务生正端着「<strong>{activeDrink.name}</strong>」送往你的桌边…
+            </span>
+          ) : (
+            <>
+              <span
+                className="drink-swatch"
+                style={{ backgroundColor: activeDrink.colorHex }}
+              />
+              <span className="drink-banner-text">
+                桌边：「<strong>{activeDrink.name}</strong>」· {activeDrink.effectHint}
+              </span>
+              <button
+                type="button"
+                className="btn btn-gold btn-xs"
+                onClick={onDrinkTableDrink}
+              >
+                喝一口
+              </button>
+            </>
+          )}
+        </div>
+      )}
       {isShowdown && view.lastShowdown && !isBlind && (
         <div className="showdown-banner">
           <div className="showdown-title">
@@ -298,10 +360,10 @@ export const ActionBar: React.FC<ActionBarProps> = ({
               </span>
             )}
             {!selfSeat ? (
-              <span className="hint-text">正在分配席位烙印并入座…（若满员请等待空位）</span>
+              <span className="hint-text">正在分配座位并入座…（若满员请等待空位）</span>
             ) : (
               <>
-                <span className="brand-seat-pill">烙印 #{selfSeat.seatIndex + 1}</span>
+                <span className="brand-seat-pill">座位 #{selfSeat.seatIndex + 1}</span>
                 <span className="chips-pill">筹码 <strong className="gold-text">{selfSeat.chips}</strong></span>
                 {!isDead && (
                   <button
@@ -310,6 +372,16 @@ export const ActionBar: React.FC<ActionBarProps> = ({
                   >
                     {selfSeat.ready ? '取消准备' : '准备'}
                   </button>
+                )}
+                {!isDead && (
+                  <>
+                    <button className="btn btn-secondary btn-sm" onClick={onOpenAppearance}>
+                      换装
+                    </button>
+                    <button className="btn btn-interact btn-sm" onClick={onOpenInteract}>
+                      互动 / 点酒
+                    </button>
+                  </>
                 )}
                 {nextEx && (
                   <button
@@ -401,6 +473,11 @@ export const ActionBar: React.FC<ActionBarProps> = ({
             {redeemCount > 0 && (
               <button className="btn btn-redeem btn-sm" onClick={onOpenRedeem}>
                 赎回部位 ({redeemCount})
+              </button>
+            )}
+            {selfSeat && !isDead && (
+              <button className="btn btn-interact btn-sm" onClick={onOpenInteract}>
+                互动 / 点酒
               </button>
             )}
             {canManageBots && (
@@ -551,13 +628,18 @@ export const ActionBar: React.FC<ActionBarProps> = ({
                 </>
               )}
               {selfSeat && !isDead && (
-                <button
-                  className="btn btn-danger"
-                  disabled={!canObject}
-                  onClick={onOpenObjection}
-                >
-                  异议！
-                </button>
+                <>
+                  <button className="btn btn-interact btn-sm" onClick={onOpenInteract}>
+                    互动 / 点酒
+                  </button>
+                  <button
+                    className="btn btn-danger"
+                    disabled={!canObject}
+                    onClick={onOpenObjection}
+                  >
+                    异议！
+                  </button>
+                </>
               )}
             </div>
           </div>

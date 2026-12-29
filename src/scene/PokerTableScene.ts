@@ -1,5 +1,14 @@
 import * as THREE from 'three';
-import type { BodyPartKey, ClientRoomView, ClientSeatView, HoldPose } from '../engine/types.js';
+import type {
+  BodyPartKey,
+  ClientRoomView,
+  ClientSeatView,
+  HoldPose,
+  PropItemId,
+  PropThrowEvent,
+  SackKidnapEvent,
+  WaiterDeliveryEvent,
+} from '../engine/types.js';
 import {
   BODY_PART_LABELS,
   getIdleTwitchProfile,
@@ -51,6 +60,322 @@ interface FlyingChip {
   onArrive?: () => void;
 }
 
+interface FlyingProp {
+  mesh: THREE.Group;
+  start: THREE.Vector3;
+  end: THREE.Vector3;
+  arcHeight: number;
+  elapsed: number;
+  duration: number;
+  spin: THREE.Vector3;
+  itemId: PropItemId;
+  toSeat: number;
+  event: PropThrowEvent;
+}
+
+interface ParticleBurst {
+  mesh: THREE.Mesh;
+  vel: THREE.Vector3;
+  gravity: number;
+  elapsed: number;
+  maxLife: number;
+  rotVel: THREE.Vector3;
+}
+
+interface WaiterDeliveryAnim {
+  targetSeat: number;
+  startPos: THREE.Vector3;
+  seatStandPos: THREE.Vector3;
+  endPos: THREE.Vector3;
+  elapsed: number;
+  duration: number;
+  delivered: boolean;
+  colorHex: string;
+}
+
+interface SackKidnapAnim {
+  event: SackKidnapEvent;
+  group: THREE.Group;
+  goons: Array<{
+    mesh: THREE.Group;
+    startPos: THREE.Vector3;
+    targetPos: THREE.Vector3;
+    exitPos: THREE.Vector3;
+    isClubber: boolean;
+  }>;
+  sack: THREE.Group;
+  car: THREE.Group;
+  carWheels: THREE.Mesh[];
+  workers: Array<{
+    mesh: THREE.Group;
+    hammerPivot: THREE.Group;
+    startPos: THREE.Vector3;
+    workAngle: number;
+    workRadius: number;
+  }>;
+  targetSeatPos: THREE.Vector3;
+  elapsed: number;
+  phase: 'rush' | 'crash' | 'repair' | 'exit';
+  bonked1: boolean;
+  bonked2: boolean;
+  impacted: boolean;
+  tableShovePos: THREE.Vector3;
+  tableShoveRot: THREE.Euler;
+  repairDustCooldown: number;
+}
+
+function makeMiniActor(bodyColor: number, isWorker = false): {
+  group: THREE.Group;
+  rightArmPivot: THREE.Group;
+} {
+  const group = new THREE.Group();
+  const bodyMat = new THREE.MeshStandardMaterial({ color: bodyColor, roughness: 0.55 });
+  const skinMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.45 });
+  const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.1, 0.62, 8), bodyMat);
+  torso.position.y = 0.84;
+  const legL = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.036, 0.56, 6), bodyMat);
+  legL.position.set(-0.07, 0.28, 0);
+  const legR = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.036, 0.56, 6), bodyMat);
+  legR.position.set(0.07, 0.28, 0);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.18, 10, 10), skinMat);
+  head.position.y = 1.34;
+  const rightArmPivot = new THREE.Group();
+  rightArmPivot.position.set(-0.14, 1.08, 0);
+  const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.03, 0.44, 6), bodyMat);
+  arm.position.set(0, -0.2, 0.12);
+  arm.rotation.x = -0.6;
+  rightArmPivot.add(arm);
+
+  if (isWorker) {
+    // Yellow construction hardhat + hammer
+    const hatMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.4 });
+    const hat = new THREE.Mesh(new THREE.SphereGeometry(0.2, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.55), hatMat);
+    hat.position.y = 1.38;
+    const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.025, 12), hatMat);
+    brim.position.y = 1.38;
+    group.add(hat, brim);
+    const handle = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.018, 0.018, 0.34, 6),
+      new THREE.MeshStandardMaterial({ color: 0x92400e, roughness: 0.7 })
+    );
+    handle.position.set(0, -0.32, 0.26);
+    handle.rotation.x = 0.6;
+    const headHammer = new THREE.Mesh(
+      new THREE.BoxGeometry(0.14, 0.08, 0.08),
+      new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.3, metalness: 0.7 })
+    );
+    headHammer.position.set(0, -0.22, 0.38);
+    rightArmPivot.add(handle, headHammer);
+  } else {
+    // Dark goon sunglasses / cap
+    const visor = new THREE.Mesh(
+      new THREE.BoxGeometry(0.28, 0.07, 0.08),
+      new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.3 })
+    );
+    visor.position.set(0, 1.36, 0.15);
+    group.add(visor);
+  }
+
+  group.add(torso, legL, legR, head, rightArmPivot);
+  return { group, rightArmPivot };
+}
+
+function makeBurlapSackMesh(): THREE.Group {
+  const g = new THREE.Group();
+  const sackMat = new THREE.MeshStandardMaterial({ color: 0xb4834e, roughness: 0.85 });
+  const ropeMat = new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.8 });
+  const body = new THREE.Mesh(new THREE.SphereGeometry(0.42, 12, 10), sackMat);
+  body.scale.set(0.95, 1.25, 0.9);
+  body.position.y = 0.48;
+  const knot = new THREE.Mesh(new THREE.ConeGeometry(0.2, 0.28, 10), sackMat);
+  knot.position.y = 1.04;
+  knot.rotation.x = Math.PI;
+  const rope = new THREE.Mesh(new THREE.TorusGeometry(0.21, 0.032, 6, 14), ropeMat);
+  rope.rotation.x = Math.PI / 2;
+  rope.position.y = 0.92;
+  g.add(body, knot, rope);
+  return g;
+}
+
+function makeCartoonGetawayCar(): { car: THREE.Group; wheels: THREE.Mesh[] } {
+  const car = new THREE.Group();
+  const bodyMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.38, metalness: 0.15 });
+  const cabinMat = new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.4 });
+  const glassMat = new THREE.MeshStandardMaterial({ color: 0xbae6fd, roughness: 0.15, metalness: 0.3 });
+  const wheelMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.85 });
+  const lightMat = new THREE.MeshBasicMaterial({ color: 0xfef08a });
+
+  const chassis = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.72, 1.45), bodyMat);
+  chassis.position.y = 0.68;
+  const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.45, 0.56, 1.32), cabinMat);
+  cabin.position.set(-0.2, 1.28, 0);
+  const windshield = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.42, 1.2), glassMat);
+  windshield.position.set(0.54, 1.26, 0);
+  const hl1 = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 8), lightMat);
+  hl1.position.set(1.3, 0.72, 0.46);
+  const hl2 = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 8), lightMat);
+  hl2.position.set(1.3, 0.72, -0.46);
+
+  const wheelGeo = new THREE.CylinderGeometry(0.32, 0.32, 0.22, 12);
+  wheelGeo.rotateX(Math.PI / 2);
+  const wheels: THREE.Mesh[] = [];
+  for (const [wx, wz] of [
+    [-0.84, 0.74],
+    [0.84, 0.74],
+    [-0.84, -0.74],
+    [0.84, -0.74],
+  ]) {
+    const w = new THREE.Mesh(wheelGeo, wheelMat);
+    w.position.set(wx, 0.32, wz);
+    car.add(w);
+    wheels.push(w);
+  }
+
+  car.add(chassis, cabin, windshield, hl1, hl2);
+  return { car, wheels };
+}
+
+function makeTableDrinkGlass(colorHex = '#fef08a', isCocktail = false): {
+  group: THREE.Group;
+  liquidMat: THREE.MeshStandardMaterial;
+  stem: THREE.Mesh;
+} {
+  const group = new THREE.Group();
+  const glassMat = new THREE.MeshStandardMaterial({
+    color: 0xe2e8f0,
+    transparent: true,
+    opacity: 0.45,
+    roughness: 0.15,
+    metalness: 0.1,
+  });
+  const liquidMat = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(colorHex),
+    emissive: new THREE.Color(colorHex),
+    emissiveIntensity: 0.25,
+    roughness: 0.2,
+    transparent: true,
+    opacity: 0.9,
+  });
+  const base = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.068, 0.018, 12), glassMat);
+  base.position.y = 0.009;
+  const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.09, 8), glassMat);
+  stem.position.y = 0.055;
+  stem.visible = isCocktail;
+  const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.062, 0.048, 0.14, 12), glassMat);
+  cup.position.y = isCocktail ? 0.14 : 0.088;
+  const liquid = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.042, 0.09, 12), liquidMat);
+  liquid.position.y = isCocktail ? 0.128 : 0.072;
+  group.add(base, stem, cup, liquid);
+  group.visible = false;
+  return { group, liquidMat, stem };
+}
+
+function makePropMesh(itemId: PropItemId): THREE.Group {
+  const g = new THREE.Group();
+  if (itemId === 'flower') {
+    const stem = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.016, 0.018, 0.34, 8),
+      new THREE.MeshStandardMaterial({ color: 0x16a34a, roughness: 0.7 })
+    );
+    stem.rotation.z = 0.25;
+    const bloom = new THREE.Mesh(
+      new THREE.SphereGeometry(0.085, 10, 8),
+      new THREE.MeshStandardMaterial({ color: 0xe11d48, roughness: 0.45 })
+    );
+    bloom.scale.set(1.1, 0.9, 1.1);
+    bloom.position.set(-0.04, 0.16, 0);
+    const leaf = new THREE.Mesh(
+      new THREE.BoxGeometry(0.08, 0.02, 0.045),
+      new THREE.MeshStandardMaterial({ color: 0x22c55e, roughness: 0.65 })
+    );
+    leaf.position.set(0.05, 0.02, 0);
+    leaf.rotation.z = 0.5;
+    g.add(stem, bloom, leaf);
+  } else if (itemId === 'coffee' || itemId === 'coffee_splash') {
+    const porcelain = new THREE.MeshStandardMaterial({ color: 0xfefce8, roughness: 0.25 });
+    const coffeeMat = new THREE.MeshStandardMaterial({ color: 0x3b1f0e, roughness: 0.2 });
+    const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.056, 0.13, 12), porcelain);
+    const top = new THREE.Mesh(new THREE.CircleGeometry(0.068, 12), coffeeMat);
+    top.rotation.x = -Math.PI / 2;
+    top.position.y = 0.066;
+    const handle = new THREE.Mesh(
+      new THREE.TorusGeometry(0.036, 0.01, 6, 10, Math.PI * 1.25),
+      porcelain
+    );
+    handle.rotation.z = -Math.PI * 0.6;
+    handle.position.set(0.07, 0, 0);
+    g.add(cup, top, handle);
+    if (itemId === 'coffee') {
+      const saucer = new THREE.Mesh(new THREE.CylinderGeometry(0.115, 0.08, 0.016, 12), porcelain);
+      saucer.position.y = -0.068;
+      g.add(saucer);
+    } else {
+      g.rotation.x = 0.65;
+    }
+  } else if (itemId === 'egg') {
+    const egg = new THREE.Mesh(
+      new THREE.SphereGeometry(0.085, 12, 10),
+      new THREE.MeshStandardMaterial({ color: 0xfef3c7, roughness: 0.45 })
+    );
+    egg.scale.set(0.86, 1.18, 0.86);
+    g.add(egg);
+  } else {
+    // slipper
+    const sole = new THREE.Mesh(
+      new THREE.BoxGeometry(0.14, 0.035, 0.3),
+      new THREE.MeshStandardMaterial({ color: 0x0ea5e9, roughness: 0.6 })
+    );
+    const strap = new THREE.Mesh(
+      new THREE.TorusGeometry(0.068, 0.018, 6, 12, Math.PI),
+      new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.5 })
+    );
+    strap.position.set(0, 0.02, 0.03);
+    g.add(sole, strap);
+  }
+  return g;
+}
+
+function makeWaiterModel(): { group: THREE.Group; trayDrinkMat: THREE.MeshStandardMaterial } {
+  const group = new THREE.Group();
+  const skinMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.45 });
+  const vestMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.6 });
+  const bowMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.45 });
+  const trayMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.2, metalness: 0.78 });
+  const trayDrinkMat = new THREE.MeshStandardMaterial({
+    color: 0x4ade80,
+    emissive: 0x4ade80,
+    emissiveIntensity: 0.35,
+    roughness: 0.2,
+  });
+
+  const legL = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.036, 0.78, 8), vestMat);
+  legL.position.set(-0.08, 0.39, 0);
+  const legR = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.036, 0.78, 8), vestMat);
+  legR.position.set(0.08, 0.39, 0);
+  const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.095, 0.68, 10), vestMat);
+  torso.position.y = 1.1;
+  const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.095, 0.14, 10), skinMat);
+  collar.position.y = 1.38;
+  const bowL = new THREE.Mesh(new THREE.ConeGeometry(0.038, 0.08, 6), bowMat);
+  bowL.rotation.z = -Math.PI / 2;
+  bowL.position.set(-0.04, 1.38, 0.09);
+  const bowR = new THREE.Mesh(new THREE.ConeGeometry(0.038, 0.08, 6), bowMat);
+  bowR.rotation.z = Math.PI / 2;
+  bowR.position.set(0.04, 1.38, 0.09);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.19, 14, 12), skinMat);
+  head.position.y = 1.66;
+  const trayArm = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.032, 0.48, 8), vestMat);
+  trayArm.rotation.x = Math.PI / 2;
+  trayArm.position.set(0.16, 1.18, 0.24);
+  const tray = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.22, 0.025, 16), trayMat);
+  tray.position.set(0.16, 1.22, 0.42);
+  const glass = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.048, 0.17, 12), trayDrinkMat);
+  glass.position.set(0.16, 1.32, 0.42);
+  group.add(legL, legR, torso, collar, bowL, bowR, head, trayArm, tray, glass);
+  group.visible = false;
+  return { group, trayDrinkMat };
+}
+
 interface SeatNode {
   index: number;
   position: THREE.Vector3;
@@ -72,6 +397,9 @@ interface SeatNode {
   showdownFlipElapsed: number;
   showdownFlipDelay: number;
   showdownFlipActive: boolean;
+  drinkGroup: THREE.Group;
+  drinkLiquidMat: THREE.MeshStandardMaterial;
+  drinkStem: THREE.Mesh;
   stickman: StickmanRig;
   lastPlateKey: string;
   lastStreetBet: number;
@@ -95,6 +423,7 @@ export class PokerTableScene {
   private renderer: THREE.WebGLRenderer;
 
   private seatNodes: SeatNode[] = [];
+  private tableGroup = new THREE.Group();
   private dealerStickman: StickmanRig;
   private memeWalls: { group: THREE.Group; dispose: () => void } | null = null;
   private communityMeshes: THREE.Mesh[] = [];
@@ -112,6 +441,13 @@ export class PokerTableScene {
   });
   private flyingChips: FlyingChip[] = [];
   private flyingCards: FlyingCard[] = [];
+  private flyingProps: FlyingProp[] = [];
+  private particles: ParticleBurst[] = [];
+  private waiterModel: { group: THREE.Group; trayDrinkMat: THREE.MeshStandardMaterial };
+  private waiterAnim: WaiterDeliveryAnim | null = null;
+  private kidnapAnim: SackKidnapAnim | null = null;
+  private shakeRemaining = 0;
+  private baseFov = 58;
   private lastCommunityCount = 0;
   private pendingCommunityReveal = new Set<number>();
 
@@ -121,6 +457,7 @@ export class PokerTableScene {
   private fpCard1: THREE.Mesh;
   private fpCard2: THREE.Mesh;
   private fpLastPose: HoldPose = 'right_hand';
+  private fpLastColor = '#f8fafc';
 
   private raycaster = new THREE.Raycaster();
   private pointerDownPos: { x: number; y: number } | null = null;
@@ -196,6 +533,10 @@ export class PokerTableScene {
     this.dealerStickman.root.rotation.y = 0; // faces +Z toward table
     this.scene.add(this.dealerStickman.root);
 
+    // Waiter stickman for delivering cocktails and complimentary spirits
+    this.waiterModel = makeWaiterModel();
+    this.scene.add(this.waiterModel.group);
+
     // Dealer button disc
     this.dealerButtonMesh = new THREE.Mesh(
       new THREE.CylinderGeometry(0.14, 0.14, 0.035, 20),
@@ -209,7 +550,7 @@ export class PokerTableScene {
     dStripe.position.y = 0.018;
     this.dealerButtonMesh.add(dStripe);
     this.dealerButtonMesh.visible = false;
-    this.scene.add(this.dealerButtonMesh);
+    this.tableGroup.add(this.dealerButtonMesh);
 
     this.chipMaterials = CHIP_COLOR_HEX.map(
       (hex) => new THREE.MeshStandardMaterial({ color: hex, roughness: 0.32, metalness: 0.08 })
@@ -217,7 +558,7 @@ export class PokerTableScene {
 
     this.buildSeats();
     this.buildCommunityCards();
-    this.scene.add(this.potChipGroup);
+    this.tableGroup.add(this.potChipGroup);
 
     const potBadgeTex = createNameplateTexture(
       [{ text: '底池 0', color: '#fef08a', font: 'bold 34px "Microsoft YaHei", sans-serif' }],
@@ -231,7 +572,7 @@ export class PokerTableScene {
     this.potBadgeSprite.position.set(0, TABLE_TOP_Y + 0.44, 0.62);
     this.potBadgeSprite.renderOrder = 10;
     this.potBadgeSprite.visible = false;
-    this.scene.add(this.potBadgeSprite);
+    this.tableGroup.add(this.potBadgeSprite);
 
     this.bindEvents();
     this.animate();
@@ -283,7 +624,7 @@ export class PokerTableScene {
     shade.position.set(0, 4.35, 0);
     this.scene.add(shade);
 
-    // Oval mahogany table base
+    // Oval mahogany table base grouped so getaway car can shove it aside & workers rebuild it
     const feltGeo = new THREE.CylinderGeometry(1, 1, 0.14, 48);
     const felt = new THREE.Mesh(
       feltGeo,
@@ -292,7 +633,7 @@ export class PokerTableScene {
     felt.scale.set(TABLE_RX, 1, TABLE_RZ);
     felt.position.y = TABLE_TOP_Y - 0.07;
     felt.receiveShadow = true;
-    this.scene.add(felt);
+    this.tableGroup.add(felt);
 
     // Mahogany rail rim
     const railGeo = new THREE.TorusGeometry(1, 0.09, 14, 64);
@@ -304,7 +645,7 @@ export class PokerTableScene {
     rail.scale.set(TABLE_RX, TABLE_RZ, 1.5);
     rail.position.y = TABLE_TOP_Y + 0.01;
     rail.castShadow = true;
-    this.scene.add(rail);
+    this.tableGroup.add(rail);
 
     // Inner gold pinstripe
     const line = new THREE.Mesh(
@@ -314,7 +655,7 @@ export class PokerTableScene {
     line.rotation.x = Math.PI / 2;
     line.scale.set(TABLE_RX * 0.78, TABLE_RZ * 0.78, 1);
     line.position.y = TABLE_TOP_Y + 0.004;
-    this.scene.add(line);
+    this.tableGroup.add(line);
 
     // Pedestal legs
     for (const px of [-1.6, 1.6]) {
@@ -324,8 +665,9 @@ export class PokerTableScene {
       );
       leg.position.set(px, (TABLE_TOP_Y - 0.08) / 2, 0);
       leg.castShadow = true;
-      this.scene.add(leg);
+      this.tableGroup.add(leg);
     }
+    this.scene.add(this.tableGroup);
 
     // Lighthearted meme poster room walls
     this.memeWalls = buildMemeRoomWalls();
@@ -413,7 +755,7 @@ export class PokerTableScene {
       );
       const betChipGroup = new THREE.Group();
       betChipGroup.position.copy(betAnchor);
-      this.scene.add(betChipGroup);
+      this.tableGroup.add(betChipGroup);
 
       const betBadgeTex = createNameplateTexture(
         [{ text: '下注 0', color: '#fef08a', font: 'bold 34px "Microsoft YaHei", sans-serif' }],
@@ -427,7 +769,7 @@ export class PokerTableScene {
       betBadgeSprite.position.set(betAnchor.x, TABLE_TOP_Y + 0.36, betAnchor.z);
       betBadgeSprite.renderOrder = 11;
       betBadgeSprite.visible = false;
-      this.scene.add(betBadgeSprite);
+      this.tableGroup.add(betBadgeSprite);
 
       const bubbleTex = createNameplateTexture(
         [{ text: '过牌', color: '#e0f2fe', font: 'bold 38px "Microsoft YaHei", sans-serif' }],
@@ -477,7 +819,7 @@ export class PokerTableScene {
       const p0 = makeRevealPivot(-0.22, showdownFaceMats[0]);
       const p1 = makeRevealPivot(0.22, showdownFaceMats[1]);
       showdownCardGroup.add(p0, p1);
-      this.scene.add(showdownCardGroup);
+      this.tableGroup.add(showdownCardGroup);
 
       const sdLabelTex = createNameplateTexture(
         [{ text: '摊牌', color: '#fef08a', font: 'bold 34px "Microsoft YaHei", sans-serif' }],
@@ -491,7 +833,17 @@ export class PokerTableScene {
       showdownLabelSprite.position.set(showdownAnchor.x, TABLE_TOP_Y + 0.72, showdownAnchor.z);
       showdownLabelSprite.renderOrder = 13;
       showdownLabelSprite.visible = false;
-      this.scene.add(showdownLabelSprite);
+      this.tableGroup.add(showdownLabelSprite);
+
+      // Per-seat drink glass resting beside the player on the table rim
+      const drinkAnchor = new THREE.Vector3(
+        Math.cos(angle - 0.14) * (TABLE_RX * 0.87),
+        TABLE_TOP_Y + 0.02,
+        Math.sin(angle - 0.14) * (TABLE_RZ * 0.87)
+      );
+      const drinkObj = makeTableDrinkGlass();
+      drinkObj.group.position.copy(drinkAnchor);
+      this.tableGroup.add(drinkObj.group);
 
       this.scene.add(hitGroup);
       this.seatNodes.push({
@@ -515,6 +867,9 @@ export class PokerTableScene {
         showdownFlipElapsed: 0,
         showdownFlipDelay: 0,
         showdownFlipActive: false,
+        drinkGroup: drinkObj.group,
+        drinkLiquidMat: drinkObj.liquidMat,
+        drinkStem: drinkObj.stem,
         stickman,
         lastPlateKey: '',
         lastStreetBet: 0,
@@ -539,7 +894,7 @@ export class PokerTableScene {
       mesh.rotation.x = -Math.PI / 2;
       mesh.position.set((i - 2) * 0.62, TABLE_TOP_Y + 0.014, -0.05);
       mesh.visible = false;
-      this.scene.add(mesh);
+      this.tableGroup.add(mesh);
       this.communityMeshes.push(mesh);
     }
   }
@@ -764,7 +1119,7 @@ export class PokerTableScene {
     this.potBadgeSprite.visible = true;
   }
 
-  private rebuildFpLimb(pose: HoldPose): void {
+  private rebuildFpLimb(pose: HoldPose, bodyColor = '#f8fafc'): void {
     while (this.fpLimbGroup.children.length > 0) {
       const c = this.fpLimbGroup.children.pop()!;
       if (c instanceof THREE.Mesh) {
@@ -773,7 +1128,7 @@ export class PokerTableScene {
       }
     }
 
-    const skinMat = new THREE.MeshBasicMaterial({ color: 0xf1f5f9, depthTest: false });
+    const skinMat = new THREE.MeshBasicMaterial({ color: bodyColor, depthTest: false });
     const shoeMat = new THREE.MeshBasicMaterial({ color: 0x2563eb, depthTest: false });
 
     if (pose === 'right_hand' || pose === 'left_hand') {
@@ -1054,9 +1409,15 @@ export class PokerTableScene {
     ) {
       this.fpRig.visible = true;
       this.applyFpRigTransform(selfSeat.visionState);
-      if (this.fpLastPose !== selfSeat.holdPose || this.fpLimbGroup.children.length === 0) {
+      const selfBodyColor = selfSeat.bodyColor || '#f8fafc';
+      if (
+        this.fpLastPose !== selfSeat.holdPose ||
+        this.fpLastColor !== selfBodyColor ||
+        this.fpLimbGroup.children.length === 0
+      ) {
         this.fpLastPose = selfSeat.holdPose;
-        this.rebuildFpLimb(selfSeat.holdPose);
+        this.fpLastColor = selfBodyColor;
+        this.rebuildFpLimb(selfSeat.holdPose, selfBodyColor);
       }
       const m1 = this.fpCard1.material as THREE.MeshBasicMaterial;
       const m2 = this.fpCard2.material as THREE.MeshBasicMaterial;
@@ -1086,6 +1447,7 @@ export class PokerTableScene {
       node.nameSprite.visible = true;
       node.lastStreetBet = 0;
       node.lastActionKey = '';
+      node.drinkGroup.visible = false;
       this.updateSeatBetStack(node, 0, false);
       (node.ringMesh.material as THREE.MeshBasicMaterial).color.setHex(
         lockedSeated ? 0x475569 : showHover ? 0xfbbf24 : 0x38bdf8
@@ -1165,10 +1527,20 @@ export class PokerTableScene {
     node.lastActionKey = actionKey;
     this.updateSeatBetStack(node, this.currentView?.street === 'WAITING' ? 0 : seat.streetBet, seat.allIn);
 
+    // Show arrived drink glass beside the player's seat
+    const hasArrivedDrink = Boolean(seat.tableDrink && Date.now() >= seat.tableDrink.readyAt);
+    node.drinkGroup.visible = hasArrivedDrink && !seat.dead;
+    if (hasArrivedDrink && seat.tableDrink) {
+      node.drinkLiquidMat.color.set(seat.tableDrink.colorHex);
+      node.drinkLiquidMat.emissive.set(seat.tableDrink.colorHex);
+      node.drinkStem.visible = seat.tableDrink.category === 'cocktail';
+    }
+
     const revealedOnTable = Boolean(
       this.currentView?.street === 'SHOWDOWN' &&
         this.currentView.lastShowdown?.revealedHands[seat.seatIndex]
     );
+    node.stickman.applyAppearance(seat.bodyColor, seat.hatColor);
     node.stickman.applyState(
       seat.bodyParts,
       seat.holdPose,
@@ -1270,6 +1642,254 @@ export class PokerTableScene {
 
   public triggerDealerNod(): void {
     this.dealerStickman.triggerNod();
+  }
+
+  private spawnPropParticles(itemId: PropItemId, center: THREE.Vector3): void {
+    const count = itemId === 'flower' ? 14 : itemId === 'coffee' ? 10 : itemId === 'slipper' ? 10 : 16;
+    for (let i = 0; i < count; i++) {
+      let geo: THREE.BufferGeometry;
+      let color = 0xf43f5e;
+      let gravity = 3.2;
+      let speed = 1.6;
+      let upBias = 1.2;
+      let maxLife = 1.1;
+
+      if (itemId === 'flower') {
+        geo = new THREE.PlaneGeometry(0.085, 0.065);
+        color = i % 3 === 0 ? 0xfda4af : 0xe11d48;
+        gravity = 0.85;
+        speed = 1.35;
+        upBias = 1.1;
+        maxLife = 1.5;
+      } else if (itemId === 'coffee') {
+        geo = new THREE.SphereGeometry(0.048, 8, 6);
+        color = 0xf8fafc;
+        gravity = -0.7;
+        speed = 0.45;
+        upBias = 0.65;
+        maxLife = 1.2;
+      } else if (itemId === 'coffee_splash') {
+        geo = new THREE.SphereGeometry(0.042, 7, 6);
+        color = i % 2 === 0 ? 0x3b1f0e : 0x6b3b1e;
+        gravity = 4.6;
+        speed = 1.9;
+        upBias = 0.8;
+        maxLife = 0.95;
+      } else if (itemId === 'egg') {
+        geo = new THREE.SphereGeometry(0.046, 7, 6);
+        color = i % 2 === 0 ? 0xf59e0b : 0xfefce8;
+        gravity = 4.2;
+        speed = 1.75;
+        upBias = 0.9;
+        maxLife = 1.0;
+      } else {
+        geo = new THREE.OctahedronGeometry(0.055, 0);
+        color = i % 2 === 0 ? 0xfacc15 : 0xfef08a;
+        gravity = 1.2;
+        speed = 1.85;
+        upBias = 1.4;
+        maxLife = 0.85;
+      }
+
+      const mat = new THREE.MeshBasicMaterial({
+        color,
+        transparent: true,
+        opacity: itemId === 'coffee' ? 0.55 : 0.95,
+        side: THREE.DoubleSide,
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.copy(center);
+      this.scene.add(mesh);
+      const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.4;
+      const spd = speed * (0.55 + Math.random() * 0.7);
+      this.particles.push({
+        mesh,
+        vel: new THREE.Vector3(Math.cos(angle) * spd, upBias * (0.6 + Math.random() * 0.7), Math.sin(angle) * spd),
+        gravity,
+        elapsed: 0,
+        maxLife,
+        rotVel: new THREE.Vector3(
+          (Math.random() - 0.5) * 8,
+          (Math.random() - 0.5) * 8,
+          (Math.random() - 0.5) * 8
+        ),
+      });
+    }
+  }
+
+  public triggerPropThrow(event: PropThrowEvent): void {
+    const toNode = this.seatNodes[event.toSeat];
+    if (!toNode) return;
+    const fromNode = this.seatNodes[event.fromSeat];
+
+    const start =
+      event.fromSeat === this.selfSeatIndex
+        ? this.camera.position.clone().add(new THREE.Vector3(0, -0.25, 0))
+        : fromNode
+        ? fromNode.position.clone().add(new THREE.Vector3(0, 1.32, 0))
+        : new THREE.Vector3(0, 2.2, 5.2);
+
+    const endY = event.itemId === 'slipper' ? 1.54 : event.itemId === 'egg' ? 1.34 : 1.18;
+    const end = toNode.position.clone().add(new THREE.Vector3(0, endY, 0));
+
+    const mesh = makePropMesh(event.itemId);
+    mesh.position.copy(start);
+    this.scene.add(mesh);
+
+    this.flyingProps.push({
+      mesh,
+      start,
+      end,
+      arcHeight: event.itemId === 'coffee' ? 0.55 : 0.95,
+      elapsed: 0,
+      duration: event.itemId === 'coffee' ? 0.78 : 0.66,
+      spin:
+        event.itemId === 'slipper'
+          ? new THREE.Vector3(10, 4, 8)
+          : event.itemId === 'flower'
+          ? new THREE.Vector3(1.2, 3.8, 1.0)
+          : event.itemId === 'coffee'
+          ? new THREE.Vector3(0, 1.5, 0)
+          : new THREE.Vector3(4.5, 5.0, 3.0),
+      itemId: event.itemId,
+      toSeat: event.toSeat,
+      event,
+    });
+  }
+
+  public triggerWaiterDelivery(event: WaiterDeliveryEvent): void {
+    const node = this.seatNodes[event.targetSeat];
+    if (!node) return;
+    const dirX = node.position.x;
+    const dirZ = node.position.z;
+    const len = Math.max(0.01, Math.hypot(dirX, dirZ));
+    const standPos = new THREE.Vector3(
+      node.position.x + (dirX / len) * 1.1,
+      0,
+      node.position.z + (dirZ / len) * 1.1
+    );
+    const startPos = new THREE.Vector3(standPos.x > 0 ? 7.8 : -7.8, 0, -5.8);
+    this.waiterModel.trayDrinkMat.color.set(event.colorHex);
+    this.waiterModel.trayDrinkMat.emissive.set(event.colorHex);
+    this.waiterModel.group.position.copy(startPos);
+    this.waiterModel.group.visible = true;
+    this.waiterAnim = {
+      targetSeat: event.targetSeat,
+      startPos,
+      seatStandPos: standPos,
+      endPos: startPos.clone(),
+      elapsed: 0,
+      duration: Math.max(1.8, (event.readyAt - event.orderedAt) / 1000 + 1.1),
+      delivered: false,
+      colorHex: event.colorHex,
+    };
+  }
+
+  private disposeKidnapAnim(): void {
+    if (!this.kidnapAnim) return;
+    this.scene.remove(this.kidnapAnim.group);
+    this.kidnapAnim.group.traverse((o) => {
+      if (o instanceof THREE.Mesh) {
+        o.geometry.dispose();
+        if (Array.isArray(o.material)) o.material.forEach((m) => m.dispose());
+        else o.material.dispose();
+      }
+    });
+    this.kidnapAnim = null;
+    this.tableGroup.position.set(0, 0, 0);
+    this.tableGroup.rotation.set(0, 0, 0);
+  }
+
+  public triggerSackKidnap(event: SackKidnapEvent): void {
+    this.disposeKidnapAnim();
+    const targetNode = this.seatNodes[event.seatIndex];
+    const targetPos = targetNode ? targetNode.position.clone() : new THREE.Vector3(0, 0, 2.8);
+    const group = new THREE.Group();
+
+    const goons: SackKidnapAnim['goons'] = [];
+    for (let i = 0; i < 4; i++) {
+      const ang = (Math.PI * 2 * i) / 4 + 0.35;
+      const actor = makeMiniActor(0x1e293b, false);
+      const startPos = new THREE.Vector3(
+        targetPos.x + Math.cos(ang) * 7.2,
+        0,
+        targetPos.z + Math.sin(ang) * 6.2
+      );
+      const standPos = new THREE.Vector3(
+        targetPos.x + Math.cos(ang) * 0.95,
+        0,
+        targetPos.z + Math.sin(ang) * 0.95
+      );
+      const exitPos = new THREE.Vector3(12.5, 0, standPos.z);
+      if (i === 0) {
+        const club = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.05, 0.032, 0.62, 8),
+          new THREE.MeshStandardMaterial({ color: 0x92400e, roughness: 0.75 })
+        );
+        club.position.set(0, -0.35, 0.34);
+        club.rotation.x = 0.75;
+        actor.rightArmPivot.add(club);
+      }
+      actor.group.position.copy(startPos);
+      group.add(actor.group);
+      goons.push({
+        mesh: actor.group,
+        startPos,
+        targetPos: standPos,
+        exitPos,
+        isClubber: i === 0,
+      });
+    }
+
+    const sack = makeBurlapSackMesh();
+    sack.position.set(targetPos.x, 3.2, targetPos.z);
+    sack.visible = false;
+    group.add(sack);
+
+    const { car, wheels } = makeCartoonGetawayCar();
+    car.position.set(-12, 0, 1.35);
+    car.visible = false;
+    group.add(car);
+
+    const workers: SackKidnapAnim['workers'] = [];
+    for (let i = 0; i < 5; i++) {
+      const ang = (Math.PI * 2 * i) / 5;
+      const actor = makeMiniActor(0xf97316, true);
+      const startPos = new THREE.Vector3(Math.cos(ang) * 10.5, 0, Math.sin(ang) * 8.2);
+      actor.group.position.copy(startPos);
+      actor.group.visible = false;
+      group.add(actor.group);
+      workers.push({
+        mesh: actor.group,
+        hammerPivot: actor.rightArmPivot,
+        startPos,
+        workAngle: ang,
+        workRadius: i % 2 === 0 ? 3.8 : 4.2,
+      });
+    }
+
+    this.scene.add(group);
+    if (targetNode) {
+      this.showActionBubble(targetNode, `💥 大汉冲入套麻袋打晕 #${event.seatIndex + 1}！`, 'rgba(153, 27, 27, 0.94)', '#facc15', '#fef08a');
+    }
+    this.kidnapAnim = {
+      event,
+      group,
+      goons,
+      sack,
+      car,
+      carWheels: wheels,
+      workers,
+      targetSeatPos: targetPos,
+      elapsed: 0,
+      phase: 'rush',
+      bonked1: false,
+      bonked2: false,
+      impacted: false,
+      tableShovePos: new THREE.Vector3(1.45, 0.14, -0.78),
+      tableShoveRot: new THREE.Euler(-0.08, 0.24, -0.14),
+      repairDustCooldown: 0,
+    };
   }
 
   public resetCameraYaw(): void {
@@ -1460,6 +2080,7 @@ export class PokerTableScene {
     } else if (aspect < 0.85) {
       fov = Math.min(82, 58 + (0.85 - aspect) * 62);
     }
+    this.baseFov = fov;
     this.camera.fov = fov;
     this.camera.aspect = aspect;
     this.camera.updateProjectionMatrix();
@@ -1549,13 +2170,51 @@ export class PokerTableScene {
         this.camera.rotation.x = THREE.MathUtils.lerp(-0.08, targetPitch, ease);
         this.camera.rotation.z = 0;
       } else {
+        // Gradual drunk dizziness bell curve (0 -> peak -> 0)
+        let drunkRoll = 0;
+        let drunkPitch = 0;
+        let drunkYaw = 0;
+        let drunkFovDelta = 0;
+        const drunk = selfSeat?.drunkEffect;
+        const nowMs = Date.now();
+        if (drunk && nowMs < drunk.endsAt) {
+          const totalMs = Math.max(1000, drunk.endsAt - drunk.startedAt);
+          const prog = Math.max(0, Math.min(1, (nowMs - drunk.startedAt) / totalMs));
+          const bell =
+            prog < 0.15
+              ? prog / 0.15
+              : prog <= 0.65
+              ? 1
+              : Math.max(0, 1 - (prog - 0.65) / 0.35);
+          const peak = drunk.category === 'spirit' ? 1.0 : 0.62;
+          const intensity = bell * peak;
+          drunkRoll = Math.sin(elapsed * 1.45) * 0.085 * intensity + Math.sin(elapsed * 2.7) * 0.025 * intensity;
+          drunkPitch = Math.sin(elapsed * 1.12) * 0.048 * intensity;
+          drunkYaw = Math.cos(elapsed * 0.92) * 0.055 * intensity;
+          drunkFovDelta = Math.sin(elapsed * 1.8) * 2.2 * intensity;
+        }
+
+        const desiredFov = Math.min(85, this.baseFov + drunkFovDelta);
+        if (Math.abs(this.camera.fov - desiredFov) > 0.04) {
+          this.camera.fov = desiredFov;
+          this.camera.updateProjectionMatrix();
+        }
+
         this.camera.position.lerp(camPos, dt * 8);
 
-        const totalYaw = seatNode.facingAngle + Math.PI + this.smoothYaw;
+        const totalYaw = seatNode.facingAngle + Math.PI + this.smoothYaw + drunkYaw;
+        let shakeX = 0;
+        let shakeZ = 0;
+        if (this.shakeRemaining > 0) {
+          this.shakeRemaining = Math.max(0, this.shakeRemaining - dt);
+          const s = (this.shakeRemaining / 0.4) * 0.032;
+          shakeX = Math.sin(elapsed * 42) * s;
+          shakeZ = Math.cos(elapsed * 37) * s;
+        }
         this.camera.rotation.order = 'YXZ';
         this.camera.rotation.y = totalYaw;
-        this.camera.rotation.x = THREE.MathUtils.lerp(this.camera.rotation.x, targetPitch, dt * 8);
-        this.camera.rotation.z = THREE.MathUtils.lerp(this.camera.rotation.z, camRoll, dt * 8);
+        this.camera.rotation.x = THREE.MathUtils.lerp(this.camera.rotation.x, targetPitch + drunkPitch, dt * 8) + shakeX;
+        this.camera.rotation.z = THREE.MathUtils.lerp(this.camera.rotation.z, camRoll + drunkRoll, dt * 8) + shakeZ;
       }
     } else {
       // Elevated overview camera so player can inspect table and click any seat
@@ -1684,6 +2343,243 @@ export class PokerTableScene {
       }
     }
 
+    // Update flying interactive props
+    for (let i = this.flyingProps.length - 1; i >= 0; i--) {
+      const fp = this.flyingProps[i];
+      fp.elapsed += dt;
+      const t = Math.min(1, fp.elapsed / fp.duration);
+      fp.mesh.position.lerpVectors(fp.start, fp.end, t);
+      fp.mesh.position.y += Math.sin(t * Math.PI) * fp.arcHeight;
+      fp.mesh.rotation.x += fp.spin.x * dt;
+      fp.mesh.rotation.y += fp.spin.y * dt;
+      fp.mesh.rotation.z += fp.spin.z * dt;
+      if (t >= 1) {
+        this.scene.remove(fp.mesh);
+        fp.mesh.traverse((o) => {
+          if (o instanceof THREE.Mesh) {
+            o.geometry.dispose();
+            if (Array.isArray(o.material)) o.material.forEach((m) => m.dispose());
+            else o.material.dispose();
+          }
+        });
+        const targetNode = this.seatNodes[fp.toSeat];
+        if (targetNode) {
+          this.spawnPropParticles(fp.itemId, fp.end);
+          targetNode.stickman.triggerPropReaction(fp.itemId);
+          const bubbleText =
+            fp.itemId === 'flower'
+              ? '🌹 收到鲜花超开心'
+              : fp.itemId === 'coffee'
+              ? '☕ 英式优雅品咖啡'
+              : fp.itemId === 'coffee_splash'
+              ? '💦 咖啡泼了一身！'
+              : fp.itemId === 'egg'
+              ? '🥚 蛋液糊满身上！'
+              : '🩴 哎呦挠头…';
+          const bg = fp.event.friendly ? 'rgba(6, 95, 70, 0.94)' : 'rgba(127, 29, 29, 0.94)';
+          const border = fp.event.friendly ? '#34d399' : '#f87171';
+          this.showActionBubble(targetNode, bubbleText, bg, border, '#fef9c3');
+        }
+        this.flyingProps.splice(i, 1);
+      }
+    }
+
+    // Update arrival particles
+    for (let i = this.particles.length - 1; i >= 0; i--) {
+      const pt = this.particles[i];
+      pt.elapsed += dt;
+      if (pt.elapsed >= pt.maxLife) {
+        this.scene.remove(pt.mesh);
+        pt.mesh.geometry.dispose();
+        if (pt.mesh.material instanceof THREE.Material) pt.mesh.material.dispose();
+        this.particles.splice(i, 1);
+        continue;
+      }
+      pt.vel.y -= pt.gravity * dt;
+      pt.mesh.position.addScaledVector(pt.vel, dt);
+      pt.mesh.rotation.x += pt.rotVel.x * dt;
+      pt.mesh.rotation.y += pt.rotVel.y * dt;
+      pt.mesh.rotation.z += pt.rotVel.z * dt;
+      const lifeRatio = 1 - pt.elapsed / pt.maxLife;
+      if (pt.mesh.material instanceof THREE.MeshBasicMaterial) {
+        pt.mesh.material.opacity = Math.max(0, lifeRatio);
+      }
+      pt.mesh.scale.setScalar(Math.max(0.15, lifeRatio));
+    }
+
+    // Update 3D waiter delivery walk-in / place drink / walk-out
+    if (this.waiterAnim) {
+      const wa = this.waiterAnim;
+      wa.elapsed += dt;
+      const total = wa.duration;
+      const t = Math.min(1, wa.elapsed / total);
+      const bob = Math.abs(Math.sin(wa.elapsed * 9)) * 0.055;
+      if (t < 0.45) {
+        const p = t / 0.45;
+        const ease = 1 - Math.pow(1 - p, 2);
+        this.waiterModel.group.position.lerpVectors(wa.startPos, wa.seatStandPos, ease);
+        this.waiterModel.group.position.y = bob;
+        this.waiterModel.group.rotation.y = Math.atan2(
+          wa.seatStandPos.x - wa.startPos.x,
+          wa.seatStandPos.z - wa.startPos.z
+        );
+      } else if (t < 0.65) {
+        const node = this.seatNodes[wa.targetSeat];
+        this.waiterModel.group.position.copy(wa.seatStandPos);
+        if (node) {
+          this.waiterModel.group.rotation.y = Math.atan2(
+            node.position.x - wa.seatStandPos.x,
+            node.position.z - wa.seatStandPos.z
+          );
+          if (!wa.delivered) {
+            wa.delivered = true;
+            node.drinkGroup.visible = true;
+            node.drinkLiquidMat.color.set(wa.colorHex);
+            node.drinkLiquidMat.emissive.set(wa.colorHex);
+            this.showActionBubble(node, '🎩 酒水已送达桌边', 'rgba(30, 58, 138, 0.94)', '#38bdf8', '#fef08a');
+          }
+        }
+        const bow = Math.sin(((t - 0.45) / 0.2) * Math.PI) * 0.22;
+        this.waiterModel.group.rotation.x = bow;
+      } else {
+        this.waiterModel.group.rotation.x = 0;
+        const p = (t - 0.65) / 0.35;
+        this.waiterModel.group.position.lerpVectors(wa.seatStandPos, wa.endPos, p);
+        this.waiterModel.group.position.y = bob;
+        this.waiterModel.group.rotation.y = Math.atan2(
+          wa.endPos.x - wa.seatStandPos.x,
+          wa.endPos.z - wa.seatStandPos.z
+        );
+      }
+      if (t >= 1) {
+        this.waiterModel.group.visible = false;
+        this.waiterModel.group.rotation.x = 0;
+        this.waiterAnim = null;
+      }
+    }
+
+    // Update 4-phase losing-exit sack kidnap + car crash + rapid construction repair
+    if (this.kidnapAnim) {
+      const ka = this.kidnapAnim;
+      ka.elapsed += dt;
+      const t = ka.elapsed;
+
+      if (t < 1.7) {
+        // Phase 1: 4 goons sprint in, drop burlap sack, bonk dizzy with star bursts
+        const rushP = Math.min(1, t / 0.65);
+        for (const g of ka.goons) {
+          g.mesh.position.lerpVectors(g.startPos, g.targetPos, 1 - Math.pow(1 - rushP, 2));
+          g.mesh.position.y = rushP < 1 ? Math.abs(Math.sin(t * 16)) * 0.08 : 0;
+          g.mesh.rotation.y = Math.atan2(
+            ka.targetSeatPos.x - g.mesh.position.x,
+            ka.targetSeatPos.z - g.mesh.position.z
+          );
+          if (g.isClubber && t > 0.65) {
+            const swing = Math.sin((t - 0.65) * 16) * 1.1;
+            g.mesh.rotation.x = Math.max(0, swing * 0.25);
+          }
+        }
+        if (t >= 0.6) {
+          ka.sack.visible = true;
+          const dropP = Math.min(1, (t - 0.6) / 0.22);
+          ka.sack.position.set(
+            ka.targetSeatPos.x,
+            THREE.MathUtils.lerp(3.2, 0.02, dropP),
+            ka.targetSeatPos.z
+          );
+          ka.sack.rotation.z = Math.sin(t * 18) * 0.14;
+        }
+        if (t >= 0.85 && !ka.bonked1) {
+          ka.bonked1 = true;
+          this.spawnPropParticles('slipper', new THREE.Vector3(ka.targetSeatPos.x, 1.35, ka.targetSeatPos.z));
+        }
+        if (t >= 1.25 && !ka.bonked2) {
+          ka.bonked2 = true;
+          this.spawnPropParticles('slipper', new THREE.Vector3(ka.targetSeatPos.x, 1.35, ka.targetSeatPos.z));
+        }
+      } else if (t < 3.4) {
+        // Phase 2: Getaway car crashes through, shoves table aside, picks up sack & flees
+        const p = (t - 1.7) / 1.7;
+        ka.car.visible = true;
+        const carX = THREE.MathUtils.lerp(-12, 12.5, p);
+        ka.car.position.set(carX, 0, 1.35);
+        for (const w of ka.carWheels) {
+          w.rotation.z -= dt * 22;
+        }
+        if (carX >= -2.2 && !ka.impacted) {
+          ka.impacted = true;
+          this.shakeRemaining = 0.4;
+          this.spawnPropParticles('coffee', new THREE.Vector3(0.4, 1.0, 0.2));
+          this.spawnPropParticles('slipper', new THREE.Vector3(0.4, 1.1, 0.2));
+        }
+        if (ka.impacted) {
+          this.tableGroup.position.lerp(ka.tableShovePos, Math.min(1, dt * 8.5));
+          this.tableGroup.rotation.x = THREE.MathUtils.lerp(this.tableGroup.rotation.x, ka.tableShoveRot.x, dt * 8.5);
+          this.tableGroup.rotation.y = THREE.MathUtils.lerp(this.tableGroup.rotation.y, ka.tableShoveRot.y, dt * 8.5);
+          this.tableGroup.rotation.z = THREE.MathUtils.lerp(this.tableGroup.rotation.z, ka.tableShoveRot.z, dt * 8.5);
+        }
+        if (carX >= ka.targetSeatPos.x - 0.8) {
+          ka.sack.position.set(carX - 0.2, 1.56 + Math.abs(Math.sin(t * 20)) * 0.08, 1.35);
+          ka.sack.rotation.z = Math.sin(t * 14) * 0.18;
+        }
+        for (const g of ka.goons) {
+          g.mesh.position.lerp(g.exitPos, dt * 3.8);
+          g.mesh.position.y = Math.abs(Math.sin(t * 20)) * 0.09;
+          g.mesh.rotation.y = Math.PI / 2;
+        }
+      } else if (t < 5.2) {
+        // Phase 3: 5 yellow-helmet construction workers rush in & rapidly restore the casino!
+        ka.car.visible = false;
+        ka.sack.visible = false;
+        for (const g of ka.goons) g.mesh.visible = false;
+
+        const rp = (t - 3.4) / 1.8;
+        for (let i = 0; i < ka.workers.length; i++) {
+          const wk = ka.workers[i];
+          wk.mesh.visible = true;
+          const workPos = new THREE.Vector3(
+            Math.cos(wk.workAngle + t * 1.4) * wk.workRadius,
+            0,
+            Math.sin(wk.workAngle + t * 1.4) * (wk.workRadius * 0.65)
+          );
+          if (rp < 0.22) {
+            wk.mesh.position.lerpVectors(wk.startPos, workPos, rp / 0.22);
+          } else {
+            wk.mesh.position.lerp(workPos, dt * 12);
+          }
+          wk.mesh.rotation.y = Math.atan2(-wk.mesh.position.x, -wk.mesh.position.z);
+          wk.hammerPivot.rotation.x = Math.sin(t * 30 + i) * 1.15;
+          wk.mesh.position.y = Math.abs(Math.sin(t * 24 + i)) * 0.09;
+        }
+
+        const snap = Math.min(1, Math.max(0, (t - 3.6) / 1.25));
+        const easeBack = 1 - Math.pow(1 - snap, 3);
+        this.tableGroup.position.lerpVectors(ka.tableShovePos, new THREE.Vector3(0, 0, 0), easeBack);
+        this.tableGroup.rotation.set(
+          THREE.MathUtils.lerp(ka.tableShoveRot.x, 0, easeBack),
+          THREE.MathUtils.lerp(ka.tableShoveRot.y, 0, easeBack),
+          THREE.MathUtils.lerp(ka.tableShoveRot.z, 0, easeBack)
+        );
+
+        ka.repairDustCooldown -= dt;
+        if (ka.repairDustCooldown <= 0 && snap < 0.95) {
+          ka.repairDustCooldown = 0.22;
+          this.spawnPropParticles('coffee', new THREE.Vector3((Math.random() - 0.5) * 3.5, 0.95, (Math.random() - 0.5) * 2.0));
+        }
+      } else if (t < 5.65) {
+        // Phase 4: Workers dash back out, table locked squarely back at origin
+        this.tableGroup.position.set(0, 0, 0);
+        this.tableGroup.rotation.set(0, 0, 0);
+        const ep = (t - 5.2) / 0.45;
+        for (const wk of ka.workers) {
+          wk.mesh.position.lerp(wk.startPos, Math.min(1, ep * 1.4));
+          wk.mesh.position.y = Math.abs(Math.sin(t * 26)) * 0.1;
+        }
+      } else {
+        this.disposeKidnapAnim();
+      }
+    }
+
     this.renderer.render(this.scene, this.camera);
   };
 
@@ -1704,11 +2600,43 @@ export class PokerTableScene {
       this.scene.remove(fc.mesh);
     }
     this.flyingChips = [];
+    for (const fp of this.flyingProps) {
+      this.scene.remove(fp.mesh);
+      fp.mesh.traverse((o) => {
+        if (o instanceof THREE.Mesh) {
+          o.geometry.dispose();
+          if (Array.isArray(o.material)) o.material.forEach((m) => m.dispose());
+          else o.material.dispose();
+        }
+      });
+    }
+    this.flyingProps = [];
+    this.disposeKidnapAnim();
+    for (const pt of this.particles) {
+      this.scene.remove(pt.mesh);
+      pt.mesh.geometry.dispose();
+      if (pt.mesh.material instanceof THREE.Material) pt.mesh.material.dispose();
+    }
+    this.particles = [];
+    this.waiterModel.group.traverse((o) => {
+      if (o instanceof THREE.Mesh) {
+        o.geometry.dispose();
+        if (Array.isArray(o.material)) o.material.forEach((m) => m.dispose());
+        else o.material.dispose();
+      }
+    });
     this.clearFlyingCards();
     this.dealerStickman.dispose();
     this.memeWalls?.dispose();
     for (const n of this.seatNodes) {
       n.stickman.dispose();
+      n.drinkGroup.traverse((o) => {
+        if (o instanceof THREE.Mesh) {
+          o.geometry.dispose();
+          if (Array.isArray(o.material)) o.material.forEach((m) => m.dispose());
+          else o.material.dispose();
+        }
+      });
       n.nameSprite.material.map?.dispose();
       n.nameSprite.material.dispose();
       n.betBadgeSprite.material.map?.dispose();

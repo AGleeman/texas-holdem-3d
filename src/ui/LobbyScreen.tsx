@@ -23,6 +23,7 @@ interface LobbyScreenProps {
   connected: boolean;
   playerId: string;
   carryoverChips?: number;
+  walletCoins?: number;
   initialName: string;
   initialRoomCode: string;
   rooms: PublicRoomSummary[];
@@ -30,6 +31,7 @@ interface LobbyScreenProps {
   onChangePlayerId: (id: string) => void;
   onCopyId: (id: string) => void;
   onOpenHistory: () => void;
+  onOpenShop: () => void;
   onOpenSync: () => void;
   onOpenTwitchDemo: () => void;
   onOpenAdmin: () => void;
@@ -92,6 +94,7 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
   connected,
   playerId,
   carryoverChips = 0,
+  walletCoins = 0,
   initialName,
   initialRoomCode,
   rooms,
@@ -99,6 +102,7 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
   onChangePlayerId,
   onCopyId,
   onOpenHistory,
+  onOpenShop,
   onOpenSync,
   onOpenTwitchDemo,
   onOpenAdmin,
@@ -139,7 +143,7 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
           <div className="lobby-badge">2–10 人 3D 多人联机</div>
           <h1>德州扑克</h1>
           <p className="lobby-subtitle">
-            2–10 人 3D 多人联机德州扑克 · 魔鬼契约牌桌
+            2–10 人 3D 多人联机德州扑克 · 道具互动与酒吧桌
           </p>
         </div>
 
@@ -148,6 +152,9 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
             {connected ? '多人服务器已连接' : '正在连接多人服务器…（离线时可先单人练习）'}
           </span>
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <button className="btn btn-gold btn-sm" onClick={onOpenShop}>
+              赢家商店{walletCoins > 0 ? ` (${walletCoins})` : ''}
+            </button>
             <button className="btn btn-cheat btn-sm" onClick={onOpenTwitchDemo}>
               出千演示
             </button>
@@ -170,6 +177,9 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
               <code className="player-id-code">{playerId}</code>
               {carryoverChips > 0 && (
                 <span className="carryover-pill">可带入赢余 +{carryoverChips}</span>
+              )}
+              {walletCoins > 0 && (
+                <span className="wallet-pill">赢家币 {walletCoins}</span>
               )}
               <button
                 type="button"

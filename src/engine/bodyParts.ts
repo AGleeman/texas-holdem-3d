@@ -210,7 +210,7 @@ export function getVisionState(parts: BodyParts): VisionState {
  * Part-driven QTE difficulty: sums exact contribution of each missing body part.
  * blurLevel is always 0 and blindFlicker is always false so cards stay crisp and readable.
  */
-export function getQteDifficulty(parts: BodyParts): QteDifficulty {
+export function getQteDifficulty(parts: BodyParts, stabilizeCheat = false): QteDifficulty {
   let missingCount = 0;
   let jitterPx = 0;
   let swayPx = 0;
@@ -230,13 +230,27 @@ export function getQteDifficulty(parts: BodyParts): QteDifficulty {
     }
   }
 
+  let speedMultiplier = Number((1 + speedDelta).toFixed(2));
+  let sweetSpotRatio = Number(Math.max(0.18, 0.48 - sweetSpotDelta).toFixed(2));
+  let finalJitter = jitterPx;
+  let finalSway = swayPx;
+  let finalRotate = rotateDeg;
+
+  if (stabilizeCheat) {
+    finalJitter *= 0.25;
+    finalSway *= 0.25;
+    finalRotate *= 0.2;
+    speedMultiplier = Math.max(0.85, Number((speedMultiplier * 0.78).toFixed(2)));
+    sweetSpotRatio = Number(Math.min(0.6, sweetSpotRatio + 0.08).toFixed(2));
+  }
+
   return {
     missingCount,
-    speedMultiplier: Number((1 + speedDelta).toFixed(2)),
-    sweetSpotRatio: Number(Math.max(0.18, 0.48 - sweetSpotDelta).toFixed(2)),
-    jitterPx: Number(jitterPx.toFixed(1)),
-    swayPx: Number(swayPx.toFixed(1)),
-    rotateDeg: Number(rotateDeg.toFixed(1)),
+    speedMultiplier,
+    sweetSpotRatio,
+    jitterPx: Number(finalJitter.toFixed(1)),
+    swayPx: Number(finalSway.toFixed(1)),
+    rotateDeg: Number(finalRotate.toFixed(1)),
     blurLevel: 0,
     blindFlicker: false,
   };
@@ -248,7 +262,8 @@ export function getQteDifficulty(parts: BodyParts): QteDifficulty {
 export function computeBribeZoneWidth(
   bribeAmount: number,
   bigBlind: number,
-  holdPose: HoldPose
+  holdPose: HoldPose,
+  stabilizeCheat = false
 ): number {
   const safeBb = Math.max(1, bigBlind);
   const ratio = Math.max(0, bribeAmount) / (safeBb * 20);
@@ -256,6 +271,10 @@ export function computeBribeZoneWidth(
   let width = 0.05 + normalized * 0.49;
   if (holdPose === 'mouth') {
     width *= 0.65;
+  }
+  if (stabilizeCheat) {
+    width *= 1.35;
+    return Number(Math.max(0.05, Math.min(0.62, width)).toFixed(4));
   }
   return Number(Math.max(0.035, Math.min(0.54, width)).toFixed(4));
 }

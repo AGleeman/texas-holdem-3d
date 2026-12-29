@@ -1,10 +1,22 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { createEmptyInventory, getShopItem } from './dist-engine/items.js';
 
 const MAX_RECENT_SESSIONS = 15;
 
 function normalizeId(rawId) {
   return String(rawId || '').trim().toUpperCase();
+}
+
+function normalizeInventory(raw) {
+  const base = createEmptyInventory();
+  if (raw && typeof raw === 'object') {
+    for (const key of Object.keys(base)) {
+      const val = Math.floor(Number(raw[key]) || 0);
+      base[key] = Math.max(0, val);
+    }
+  }
+  return base;
 }
 
 function createEmptyPlayerStats(playerId, name = '玩家') {
@@ -24,6 +36,9 @@ function createEmptyPlayerStats(playerId, name = '玩家') {
     objectionsWon: 0,
     beheadings: 0,
     carryoverChips: 0,
+    walletCoins: 0,
+    inventory: createEmptyInventory(),
+    pendingFreeSpirit: false,
     lastPlayedAt: Date.now(),
     recentSessions: [],
   };
@@ -51,6 +66,9 @@ export function createStatsStore(filePath = null) {
               ...createEmptyPlayerStats(norm, data.name),
               ...data,
               playerId: norm,
+              walletCoins: Math.max(0, Math.floor(Number(data.walletCoins) || 0)),
+              inventory: normalizeInventory(data.inventory),
+              pendingFreeSpirit: Boolean(data.pendingFreeSpirit),
               recentSessions: Array.isArray(data.recentSessions) ? data.recentSessions.slice(0, MAX_RECENT_SESSIONS) : [],
             });
           }
@@ -201,6 +219,12 @@ export function createStatsStore(filePath = null) {
       const prevBank = Math.max(0, Math.floor(Number(entry.carryoverChips || 0)));
       entry.carryoverChips = cap > 0 ? Math.min(cap, prevBank + bankAmount) : prevBank;
 
+      if (netProfit > 0) {
+        entry.walletCoins = Math.max(0, Math.floor(Number(entry.walletCoins || 0))) + Math.floor(netProfit);
+      } else if (netProfit < 0) {
+        entry.pendingFreeSpirit = true;
+      }
+
       let outcome = 'escaped';
       if (seat.beheaded) {
         outcome = 'beheaded';
@@ -264,6 +288,65 @@ export function createStatsStore(filePath = null) {
       saveToDisk();
     },
 
+    buyShopItem(playerId, itemId, qty = 1) {
+      const id = normalizeId(playerId);
+      if (!id) return { ok: false, error: '无效的玩家 ID' };
+      const item = getShopItem(String(itemId || ''));
+      if (!item) return { ok: false, error: '商品不存在' };
+      const count = Math.floor(Number(qty) || 1);
+      if (!Number.isFinite(count) || count < 1 || count > 99) {
+        return { ok: false, error: '购买数量须在 1–99 之间' };
+      }
+      const entry = getOrCreate(id);
+      if (!entry) return { ok: false, error: '无法读取玩家档案' };
+      entry.walletCoins = Math.max(0, Math.floor(Number(entry.walletCoins || 0)));
+      entry.inventory = normalizeInventory(entry.inventory);
+      const totalCost = item.shopPrice * count;
+      if (entry.walletCoins < totalCost) {
+        return { ok: false, error: `赢家币不足，需要 ${totalCost}（当前 ${entry.walletCoins}）` };
+      }
+      entry.walletCoins -= totalCost;
+      entry.inventory[item.id] = (entry.inventory[item.id] || 0) + count;
+      saveToDisk();
+      return { ok: true, stats: entry, itemId: item.id, qty: count, totalCost };
+    },
+
+    consumeInventoryItem(playerId, shopItemId) {
+      const id = normalizeId(playerId);
+      if (!id) return false;
+      const item = getShopItem(String(shopItemId || ''));
+      if (!item) return false;
+      const entry = players.get(id);
+      if (!entry) return false;
+      entry.inventory = normalizeInventory(entry.inventory);
+      if ((entry.inventory[item.id] || 0) <= 0) return false;
+      entry.inventory[item.id] -= 1;
+      saveToDisk();
+      return true;
+    },
+
+    refundInventoryItem(playerId, shopItemId) {
+      const id = normalizeId(playerId);
+      if (!id) return;
+      const item = getShopItem(String(shopItemId || ''));
+      if (!item) return;
+      const entry = getOrCreate(id);
+      if (!entry) return;
+      entry.inventory = normalizeInventory(entry.inventory);
+      entry.inventory[item.id] = (entry.inventory[item.id] || 0) + 1;
+      saveToDisk();
+    },
+
+    consumePendingFreeSpirit(playerId) {
+      const id = normalizeId(playerId);
+      if (!id) return false;
+      const entry = players.get(id);
+      if (!entry || !entry.pendingFreeSpirit) return false;
+      entry.pendingFreeSpirit = false;
+      saveToDisk();
+      return true;
+    },
+
     mergeAccounts(sourceId, targetId) {
       const srcId = normalizeId(sourceId);
       const dstId = normalizeId(targetId);
@@ -297,6 +380,16 @@ export function createStatsStore(filePath = null) {
       dst.carryoverChips =
         Math.max(0, Math.floor(Number(dst.carryoverChips || 0))) +
         Math.max(0, Math.floor(Number(src.carryoverChips || 0)));
+      dst.walletCoins =
+        Math.max(0, Math.floor(Number(dst.walletCoins || 0))) +
+        Math.max(0, Math.floor(Number(src.walletCoins || 0)));
+      const dstInv = normalizeInventory(dst.inventory);
+      const srcInv = normalizeInventory(src.inventory);
+      for (const key of Object.keys(dstInv)) {
+        dstInv[key] += srcInv[key];
+      }
+      dst.inventory = dstInv;
+      dst.pendingFreeSpirit = Boolean(dst.pendingFreeSpirit || src.pendingFreeSpirit);
       dst.lastPlayedAt = Math.max(dst.lastPlayedAt || 0, src.lastPlayedAt || 0);
 
       const mergedSessions = [

@@ -8,6 +8,7 @@ import {
   computeCarryoverBank,
   countDealEligiblePlayers,
   createRoomState,
+  drinkTableDrink,
   exchangeBodyPartForChips,
   findPlayerSeat,
   getMaxCarryoverChips,
@@ -17,6 +18,7 @@ import {
   hasHumanAwaitingWashCut,
   isRoomExpired,
   kickPlayer,
+  orderCocktail,
   rebuyChips,
   redeemBodyPart,
   removeBot,
@@ -32,8 +34,10 @@ import {
   startNextHand,
   toggleReady,
   updateConfig,
+  updatePlayerAppearance,
+  useTableProp,
 } from '../engine/pokerEngine.js';
-import type { BetActionType, BodyPartKey, BribeRewardType, EngineSideEffects, RoomConfig, RoomState } from '../engine/types.js';
+import type { BetActionType, BodyPartKey, BribeRewardType, EngineSideEffects, PropItemId, RoomConfig, RoomState } from '../engine/types.js';
 import type { GameTransport, ServerMessage } from './wsClient.js';
 
 const LOCAL_CARRYOVER_KEY = 'holdem_local_carryover_chips';
@@ -135,6 +139,8 @@ export class LocalGameClient implements GameTransport {
     if (effects.objection) this.emit({ type: 'OBJECTION_EVENT', event: effects.objection });
     if (effects.dealerNod) this.emit({ type: 'DEALER_NOD', nod: effects.dealerNod });
     if (effects.partLoss) this.emit({ type: 'PART_LOSS', partLoss: effects.partLoss });
+    if (effects.propThrow) this.emit({ type: 'PROP_THROW', event: effects.propThrow });
+    if (effects.waiterDelivery) this.emit({ type: 'WAITER_DELIVERY', event: effects.waiterDelivery });
   }
 
   private clearBotTimer(): void {
@@ -531,6 +537,27 @@ export class LocalGameClient implements GameTransport {
         break;
       case 'CALL_OBJECTION':
         res = callObjection(st, pid, Number(payload.targetSeatIndex));
+        break;
+      case 'USE_PROP':
+        res = useTableProp(
+          st,
+          pid,
+          Number(payload.targetSeatIndex),
+          payload.itemId as PropItemId,
+          false
+        );
+        break;
+      case 'ORDER_COCKTAIL':
+        res = orderCocktail(st, pid, String(payload.drinkId || ''));
+        break;
+      case 'DRINK_TABLE_DRINK':
+        res = drinkTableDrink(st, pid);
+        break;
+      case 'UPDATE_APPEARANCE':
+        res = updatePlayerAppearance(st, pid, {
+          bodyColor: payload.bodyColor,
+          hatColor: payload.hatColor,
+        });
         break;
       default:
         this.emit({ type: 'ERROR', error: `未知本地指令: ${type}` });

@@ -2650,3 +2650,444 @@ html, body, #root {
   gap: 12px;
   margin-top: 10px;
 }
+
+/* ===== Winner Shop, Table Props, Cocktails, Waiter & Dizziness ===== */
+.wallet-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: rgba(16, 185, 129, 0.22);
+  border: 1px solid rgba(52, 211, 153, 0.65);
+  color: #a7f3d0;
+}
+
+.btn-interact {
+  background: linear-gradient(135deg, #0ea5e9, #2563eb);
+  color: #f8fafc;
+  border: 1px solid rgba(125, 211, 252, 0.55);
+}
+.btn-interact:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.shop-wallet-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+  margin-bottom: 12px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.8);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  font-size: 13px;
+}
+
+.shop-grid,
+.interact-grid,
+.cocktail-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.shop-card,
+.interact-card,
+.cocktail-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.82);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+}
+.interact-card.is-friendly {
+  border-color: rgba(52, 211, 153, 0.45);
+}
+.interact-card.is-prank {
+  border-color: rgba(248, 113, 113, 0.45);
+}
+
+.shop-card-head,
+.interact-card-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.shop-emoji {
+  font-size: 26px;
+  line-height: 1;
+}
+.shop-item-name {
+  font-size: 14px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+.shop-item-owned {
+  font-size: 11px;
+  color: #94a3b8;
+}
+.shop-item-desc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: #cbd5e1;
+}
+.shop-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.shop-price {
+  font-size: 12px;
+  color: #fde68a;
+}
+
+.interact-target-label {
+  font-size: 12px;
+  color: #cbd5e1;
+  margin-bottom: 6px;
+}
+.interact-targets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.drink-swatch {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.65);
+  flex-shrink: 0;
+}
+
+.drink-banner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 12px;
+  margin-bottom: 6px;
+  border-radius: 999px;
+  font-size: 12px;
+  background: rgba(15, 23, 42, 0.9);
+  border: 1px solid rgba(251, 191, 36, 0.65);
+  color: #fef3c7;
+  max-width: min(92vw, 680px);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+}
+.drink-banner.is-cocktail {
+  border-color: rgba(74, 222, 128, 0.72);
+}
+.drink-banner-text {
+  text-align: center;
+}
+
+.drunk-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px;
+  margin-bottom: 5px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  background: rgba(120, 53, 15, 0.78);
+  border: 1px solid rgba(251, 191, 36, 0.7);
+  color: #fef08a;
+  pointer-events: none;
+}
+.drunk-pill.is-cocktail {
+  background: rgba(6, 78, 59, 0.8);
+  border-color: rgba(52, 211, 153, 0.72);
+  color: #d1fae5;
+}
+.drunk-stab-badge {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.35);
+  border: 1px solid #6ee7b7;
+  color: #ecfdf5;
+  font-size: 11px;
+}
+
+.drunk-vignette {
+  position: fixed;
+  inset: 0;
+  z-index: 6;
+  pointer-events: none;
+  background: radial-gradient(
+    ellipse at center,
+    rgba(0, 0, 0, 0) 42%,
+    rgba(120, 53, 15, 0.28) 76%,
+    rgba(24, 12, 2, 0.62) 100%
+  );
+  animation: drunk-pulse 3.4s ease-in-out infinite;
+}
+@keyframes drunk-pulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.03); }
+}
+
+/* ===== Comedic Burlap Sack Exit Overlay ===== */
+.sack-exit-overlay {
+  justify-content: flex-start;
+  overflow-y: auto;
+  padding: max(18px, env(safe-area-inset-top)) 16px max(24px, env(safe-area-inset-bottom));
+  background: radial-gradient(circle at 50% 35%, rgba(69, 26, 3, 0.92), rgba(15, 23, 42, 0.96) 72%);
+}
+.sack-exit-stage {
+  margin: auto 0;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: min(100%, 540px);
+  gap: 14px;
+}
+.sack-scene-art {
+  width: 100%;
+  max-width: 380px;
+}
+.sack-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+.sack-bonk-group {
+  transition: opacity 0.28s ease;
+}
+.sack-bag-group {
+  opacity: 0;
+  transform-origin: 175px 120px;
+  transition: opacity 0.35s ease, transform 1.1s cubic-bezier(0.32, 0.02, 0.2, 1);
+}
+.stage-bonk .sack-club {
+  transform-origin: 217px 86px;
+  animation: club-bonk 0.52s ease-in-out 2;
+}
+.stage-bonk .sack-bonk-burst {
+  transform-origin: 172px 46px;
+  animation: bonk-pop 0.52s ease-in-out 2;
+}
+.stage-sacked .sack-bonk-group,
+.stage-dragged .sack-bonk-group {
+  opacity: 0;
+}
+.stage-sacked .sack-bag-group {
+  opacity: 1;
+  animation: sack-wobble 0.45s ease-in-out infinite;
+}
+.stage-dragged .sack-bag-group {
+  opacity: 1;
+  transform: translateX(135px) rotate(6deg);
+}
+@keyframes club-bonk {
+  0%, 100% { transform: rotate(0deg); }
+  45% { transform: rotate(-36deg); }
+  75% { transform: rotate(10deg); }
+}
+@keyframes bonk-pop {
+  0%, 100% { transform: scale(0.7); opacity: 0.4; }
+  45% { transform: scale(1.18); opacity: 1; }
+}
+@keyframes sack-wobble {
+  0%, 100% { transform: rotate(-3deg); }
+  50% { transform: rotate(3deg); }
+}
+.sack-verdict-box {
+  width: 100%;
+  background: rgba(15, 23, 42, 0.9);
+  border: 1px solid rgba(251, 191, 36, 0.55);
+  border-radius: 16px;
+  padding: 18px 20px;
+  text-align: center;
+}
+.sack-verdict-stamp {
+  color: #fde047;
+  font-size: 20px;
+  font-weight: 900;
+  margin-bottom: 8px;
+}
+.sack-spirit-tip {
+  margin: 8px 0 10px;
+  font-size: 12px;
+  color: #bae6fd;
+}
+
+@media (max-width: 640px) {
+  .shop-grid,
+  .interact-grid,
+  .cocktail-grid {
+    grid-template-columns: 1fr;
+  }
+  .shop-card .btn,
+  .interact-card .btn,
+  .cocktail-card .btn {
+    min-height: 40px;
+  }
+  .drink-banner {
+    font-size: 11px;
+    padding: 5px 10px;
+    border-radius: 12px;
+  }
+  .drunk-pill {
+    font-size: 11px;
+    padding: 3px 10px;
+  }
+}
+
+@media (max-height: 520px) {
+  .drink-banner,
+  .drunk-pill {
+    padding: 3px 10px;
+    font-size: 11px;
+    margin-bottom: 3px;
+  }
+}
+
+/* ===== Stickman Appearance Picker, 2D Color Dots & Sack Kidnap Banner ===== */
+.appearance-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.appearance-preview {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.3);
+}
+.appearance-preview-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: #cbd5e1;
+}
+.appearance-preview-info strong {
+  font-size: 15px;
+  color: #f8fafc;
+}
+.appearance-group {
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+.color-swatch-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.color-swatch-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 999px;
+  border: 2px solid rgba(255, 255, 255, 0.35);
+  cursor: pointer;
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
+}
+.color-swatch-btn:hover {
+  transform: scale(1.08);
+}
+.color-swatch-btn.is-selected {
+  border-color: #fde047;
+  box-shadow: 0 0 0 3px rgba(250, 204, 21, 0.55);
+  transform: scale(1.08);
+}
+.color-custom-wrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 999px;
+  overflow: hidden;
+  border: 2px dashed rgba(148, 163, 184, 0.75);
+  cursor: pointer;
+}
+.color-custom-wrap input[type="color"] {
+  width: 48px;
+  height: 48px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+.fallback-seat-name-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.seat-color-dot {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  border: 1px solid rgba(255, 255, 255, 0.6);
+  flex-shrink: 0;
+}
+.seat-color-dot.is-body {
+  border-radius: 50%;
+}
+
+.kidnap-live-banner {
+  position: fixed;
+  top: max(62px, calc(env(safe-area-inset-top) + 56px));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 32;
+  max-width: min(92vw, 560px);
+  padding: 8px 16px;
+  border-radius: 999px;
+  background: rgba(127, 29, 29, 0.94);
+  border: 1px solid rgba(250, 204, 21, 0.85);
+  color: #fef08a;
+  font-size: 13px;
+  font-weight: 800;
+  text-align: center;
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.52);
+  pointer-events: none;
+}
+
+.sack-getaway-car {
+  opacity: 0;
+  transition: opacity 0.25s ease;
+}
+.stage-dragged .sack-getaway-car {
+  opacity: 1;
+}
+
+@media (max-width: 640px) {
+  .kidnap-live-banner {
+    top: max(56px, calc(env(safe-area-inset-top) + 50px));
+    font-size: 11px;
+    padding: 6px 12px;
+    border-radius: 12px;
+  }
+  .color-swatch-btn,
+  .color-custom-wrap {
+    width: 38px;
+    height: 38px;
+  }
+}

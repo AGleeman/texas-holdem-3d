@@ -20,7 +20,7 @@ export const RulesModal: React.FC<RulesModalProps> = ({ onClose }) => {
               <li><strong>中途退出处理：</strong>牌局进行中有玩家退出会视作该玩家弃牌，已投入底池的筹码继续保留；若场上仍有多名未弃牌玩家则继续对局，若只剩 1 名未弃牌玩家则由其直接赢得底池并回到等待入座状态。</li>
               <li><strong>部分赢余带入与上限：</strong>一局结束后，新赢筹码按 <strong>50%</strong> 折算带入下一局，且不超过该房间的带入上限（默认最多基础初始筹码的 50%，房主／服主可调），防止筹码滚雪球失衡；房间设置还支持调整 <strong>AI 抓出千等级（低／中／高）</strong>。</li>
               <li>鼠标左右拖动、手机滑屏或按 <strong>A / D</strong> 转头观察其他玩家与墙上趣味海报；按 <strong>Tab</strong> 打开计分榜查看水上/水下与各玩家缺失部位。</li>
-              <li><strong>席位烙印与离场契约：</strong>推门确认后魔鬼会打上座位号烙印并锁定原位，入座后不可离座或换位；若未盈利（非水上）就退出牌局，离场时会被魔鬼收走灵魂。</li>
+              <li><strong>自动分配座位与离场奖惩：</strong>进入房间后系统自动分配座位（入座后固定原位，不可换位）；盈利离场可获得<strong>赢家币</strong>用于商店购买互动道具；若输钱或出局离开，会被<strong>装进麻袋、棍子打晕带走</strong>，并在下次入座时获赠一杯免费烈酒！</li>
             </ul>
           </section>
           <section>
@@ -39,6 +39,14 @@ export const RulesModal: React.FC<RulesModalProps> = ({ onClose }) => {
               <li><strong>洗切身体部位换筹码：</strong>固定顺序 右手 → 左手 → 右脚 → 左脚 → 鼻子 → 右眼 → 左眼。</li>
               <li><strong>赎回系统：</strong>可自由挑选<strong>任意特定缺失部位</strong>花筹码赎回（价格略高于洗切），立即消除对应 QTE 干扰或恢复视野。</li>
               <li><strong>误报惩罚：</strong>不扣筹码而是失去下一部位；<strong>双目失明后指认失败将直接被砍头，游戏结束！</strong></li>
+            </ul>
+          </section>
+          <section>
+            <h3>四、道具互动、酒水与眩晕</h3>
+            <ul>
+              <li><strong>赢家商店与局内互动：</strong>大厅「赢家商店」可用盈利所得的<strong>赢家币</strong>购买道具；牌桌内点「互动 / 点酒」也可直接用<strong>筹码</strong>对他人使用——<strong>鲜花</strong>（开心雀跃+花瓣）、<strong>请喝咖啡</strong>（英式优雅端杯姿势）、<strong>泼咖啡</strong>（咖啡渍溅满身变脏）、<strong>臭鸡蛋</strong>（蛋清蛋黄糊身上）、<strong>拖鞋</strong>（砸到头顶挠头）。</li>
+              <li><strong>输家免费烈酒：</strong>输钱或单手输光后，荷官／服务生会送上一杯烈酒（伏特加、金酒、威士忌、真露等），提示「可能会为这场牌局加一点好运」，实际喝下后只会<strong>逐渐眩晕约 3 分钟</strong>（无运气加成，2D 卡牌与操作按钮始终清晰可读）。</li>
+              <li><strong>鸡尾酒（筹码点单）：</strong>在「酒吧点酒」点马提尼、莫吉托等鸡尾酒后，<strong>服务生会端酒送到桌边</strong>；饮下后轻微眩晕 <strong>1 分钟</strong>，但期间<strong>出千 QTE 显著稳定</strong>（抖动晃动大幅减轻、贿赂绿区变宽）。</li>
             </ul>
           </section>
         </div>
