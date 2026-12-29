@@ -7,6 +7,25 @@ import type {
 export const SPIRIT_DURATION_MS = 180_000;
 export const COCKTAIL_DURATION_MS = 60_000;
 export const WAITER_DELIVERY_MS = 2200;
+export const BASE_ITEM_STARTING_CHIPS = 1000;
+
+export function scaleTableChipPrice(
+  basePrice: number,
+  startingChips: number = BASE_ITEM_STARTING_CHIPS
+): number {
+  const safeStart = Math.max(100, Number(startingChips) || BASE_ITEM_STARTING_CHIPS);
+  const scale = safeStart / BASE_ITEM_STARTING_CHIPS;
+  return Math.max(5, Math.round((basePrice * scale) / 5) * 5);
+}
+
+export function computeNormalizedWalletCoins(
+  netProfit: number,
+  baseStartingChips: number = BASE_ITEM_STARTING_CHIPS
+): number {
+  if (!Number.isFinite(netProfit) || netProfit <= 0) return 0;
+  const base = Math.max(100, Math.floor(Number(baseStartingChips) || BASE_ITEM_STARTING_CHIPS));
+  return Math.max(1, Math.round((netProfit * BASE_ITEM_STARTING_CHIPS) / base));
+}
 
 export interface ShopItemDef {
   id: ShopItemId;

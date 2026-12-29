@@ -34,6 +34,7 @@ import {
   getSpiritDrink,
   isValidHexColor,
   pickRandomSpirit,
+  scaleTableChipPrice,
 } from './items.js';
 import type {
   BetActionType,
@@ -2265,12 +2266,13 @@ export function useTableProp(
   if (target.seatIndex === sender.seatIndex) return { ok: false, error: '不能对自己使用道具' };
   const prop = getPropItem(itemId);
   if (!prop) return { ok: false, error: '未知道具' };
+  const chipPrice = scaleTableChipPrice(prop.tableChipPrice, state.config.startingChips);
 
   if (!paidFromInventory) {
-    if (sender.chips < prop.tableChipPrice) {
-      return { ok: false, error: `筹码不足，需要 ${prop.tableChipPrice} 筹码` };
+    if (sender.chips < chipPrice) {
+      return { ok: false, error: `筹码不足，需要 ${chipPrice} 筹码` };
     }
-    sender.chips -= prop.tableChipPrice;
+    sender.chips -= chipPrice;
   }
 
   const now = Date.now();
@@ -2290,7 +2292,7 @@ export function useTableProp(
 
   appendLog(
     state,
-    `${seatLabel(sender.seatIndex)} ${sender.name} ${prop.actionVerb} ${seatLabel(target.seatIndex)} ${target.name} ${prop.emoji}${prop.name}${!paidFromInventory ? `（-${prop.tableChipPrice} 筹码）` : ''}`,
+    `${seatLabel(sender.seatIndex)} ${sender.name} ${prop.actionVerb} ${seatLabel(target.seatIndex)} ${target.name} ${prop.emoji}${prop.name}${!paidFromInventory ? `（-${chipPrice} 筹码）` : ''}`,
     now
   );
   state.updatedAt = now;
@@ -2307,11 +2309,12 @@ export function orderCocktail(
   if (player.dead) return { ok: false, error: '已阵亡，无法点酒' };
   const drink = getCocktailDrink(drinkId);
   if (!drink) return { ok: false, error: '酒单中没有这款鸡尾酒' };
-  if (player.chips < drink.chipPrice) {
-    return { ok: false, error: `筹码不足，点「${drink.name}」需要 ${drink.chipPrice} 筹码` };
+  const chipPrice = scaleTableChipPrice(drink.chipPrice, state.config.startingChips);
+  if (player.chips < chipPrice) {
+    return { ok: false, error: `筹码不足，点「${drink.name}」需要 ${chipPrice} 筹码` };
   }
 
-  player.chips -= drink.chipPrice;
+  player.chips -= chipPrice;
   const now = Date.now();
   const readyAt = now + WAITER_DELIVERY_MS;
   player.tableDrink = {
@@ -2338,7 +2341,7 @@ export function orderCocktail(
 
   appendLog(
     state,
-    `${seatLabel(player.seatIndex)} ${player.name} 花费 ${drink.chipPrice} 筹码点了一杯「${drink.name}」，服务生正送往桌边`,
+    `${seatLabel(player.seatIndex)} ${player.name} 花费 ${chipPrice} 筹码点了一杯「${drink.name}」，服务生正送往桌边`,
     now
   );
   state.updatedAt = now;

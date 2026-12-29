@@ -1,6 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { createEmptyInventory, getShopItem } from './dist-engine/items.js';
+import {
+  computeNormalizedWalletCoins,
+  createEmptyInventory,
+  getShopItem,
+} from './dist-engine/items.js';
 
 const MAX_RECENT_SESSIONS = 15;
 
@@ -220,7 +224,9 @@ export function createStatsStore(filePath = null) {
       entry.carryoverChips = cap > 0 ? Math.min(cap, prevBank + bankAmount) : prevBank;
 
       if (netProfit > 0) {
-        entry.walletCoins = Math.max(0, Math.floor(Number(entry.walletCoins || 0))) + Math.floor(netProfit);
+        entry.walletCoins =
+          Math.max(0, Math.floor(Number(entry.walletCoins || 0))) +
+          computeNormalizedWalletCoins(netProfit, baseBuyIn);
       } else if (netProfit < 0) {
         entry.pendingFreeSpirit = true;
       }

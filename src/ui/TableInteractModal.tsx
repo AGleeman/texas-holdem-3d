@@ -4,6 +4,7 @@ import {
   PROP_ITEMS,
   STICKMAN_BODY_COLORS,
   STICKMAN_HAT_COLORS,
+  scaleTableChipPrice,
 } from '../engine/items.js';
 import type {
   ClientRoomView,
@@ -184,7 +185,8 @@ export const TableInteractModal: React.FC<TableInteractModalProps> = ({
                   {PROP_ITEMS.map((item) => {
                     const owned = inventory[item.inventoryKey] ?? 0;
                     const useFree = owned > 0;
-                    const canAffordChips = selfSeat.chips >= item.tableChipPrice;
+                    const chipPrice = scaleTableChipPrice(item.tableChipPrice, view.config.startingChips);
+                    const canAffordChips = selfSeat.chips >= chipPrice;
                     const disabled = validTarget === null || (!useFree && !canAffordChips);
                     return (
                       <div
@@ -196,7 +198,7 @@ export const TableInteractModal: React.FC<TableInteractModalProps> = ({
                           <div>
                             <div className="shop-item-name">{item.name}</div>
                             <div className="shop-item-owned">
-                              {useFree ? `背包有 ${owned} 件（免费）` : `筹码 ${item.tableChipPrice}`}
+                              {useFree ? `背包有 ${owned} 件（免费）` : `筹码 ${chipPrice}`}
                             </div>
                           </div>
                         </div>
@@ -213,7 +215,7 @@ export const TableInteractModal: React.FC<TableInteractModalProps> = ({
                         >
                           {useFree
                             ? `免费${item.actionVerb}`
-                            : `${item.actionVerb}（-${item.tableChipPrice} 筹码）`}
+                            : `${item.actionVerb}（-${chipPrice} 筹码）`}
                         </button>
                       </div>
                     );
@@ -229,7 +231,8 @@ export const TableInteractModal: React.FC<TableInteractModalProps> = ({
             </p>
             <div className="cocktail-grid">
               {COCKTAIL_DRINKS.map((drink) => {
-                const canAfford = selfSeat.chips >= drink.chipPrice;
+                const chipPrice = scaleTableChipPrice(drink.chipPrice, view.config.startingChips);
+                const canAfford = selfSeat.chips >= chipPrice;
                 return (
                   <div key={drink.id} className="cocktail-card">
                     <div className="interact-card-head">
@@ -240,7 +243,7 @@ export const TableInteractModal: React.FC<TableInteractModalProps> = ({
                       <div>
                         <div className="shop-item-name">{drink.name}</div>
                         <div className="shop-item-owned">
-                          {drink.chipPrice} 筹码
+                          {chipPrice} 筹码
                         </div>
                       </div>
                     </div>
@@ -254,7 +257,7 @@ export const TableInteractModal: React.FC<TableInteractModalProps> = ({
                         onClose();
                       }}
                     >
-                      点一杯（-{drink.chipPrice}）
+                      点一杯（-{chipPrice}）
                     </button>
                   </div>
                 );

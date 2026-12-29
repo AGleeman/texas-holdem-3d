@@ -56,6 +56,8 @@ import {
 import {
   COCKTAIL_DURATION_MS,
   SPIRIT_DURATION_MS,
+  computeNormalizedWalletCoins,
+  scaleTableChipPrice,
 } from '../items.js';
 import type { Card } from '../types.js';
 
@@ -806,5 +808,35 @@ describe('pokerEngine lifecycle, dealing-only bribe, objection, and beheading', 
     const view = buildClientView(st, 'p1');
     expect(view.seats[0]!.bodyColor).toBe('#7dd3fc');
     expect(view.seats[0]!.hatColor).toBe('#ec4899');
+  });
+
+  it('scales table prop & cocktail chip prices by startingChips and normalizes walletCoins to 1000-chip baseline', () => {
+    expect(scaleTableChipPrice(60, 500)).toBe(30);
+    expect(scaleTableChipPrice(80, 500)).toBe(40);
+    expect(scaleTableChipPrice(120, 5000)).toBe(600);
+    expect(scaleTableChipPrice(160, 10000)).toBe(1600);
+
+    expect(computeNormalizedWalletCoins(500, 500)).toBe(1000);
+    expect(computeNormalizedWalletCoins(10000, 10000)).toBe(1000);
+    expect(computeNormalizedWalletCoins(0, 1000)).toBe(0);
+    expect(computeNormalizedWalletCoins(-200, 1000)).toBe(0);
+
+    // 500-chip room: coffee=40, mojito=50
+    const lowRoom = createRoomState('LOW5', 'p1', 'A', { startingChips: 500 });
+    joinRoom(lowRoom, 'p2', 'B');
+    sitDown(lowRoom, 'p1', 0);
+    sitDown(lowRoom, 'p2', 1);
+    expect(useTableProp(lowRoom, 'p1', 1, 'coffee', false).ok).toBe(true);
+    expect(orderCocktail(lowRoom, 'p1', 'mojito').ok).toBe(true);
+    expect(lowRoom.seats[0]!.chips).toBe(500 - 40 - 50);
+
+    // 5000-chip room: slipper=600, martini=600
+    const highRoom = createRoomState('HI5K', 'p1', 'A', { startingChips: 5000 });
+    joinRoom(highRoom, 'p2', 'B');
+    sitDown(highRoom, 'p1', 0);
+    sitDown(highRoom, 'p2', 1);
+    expect(useTableProp(highRoom, 'p1', 1, 'slipper', false).ok).toBe(true);
+    expect(orderCocktail(highRoom, 'p1', 'martini').ok).toBe(true);
+    expect(highRoom.seats[0]!.chips).toBe(5000 - 600 - 600);
   });
 });

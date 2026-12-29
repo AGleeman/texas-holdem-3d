@@ -74,7 +74,7 @@ export const ShopModal: React.FC<ShopModalProps> = ({
           <span>
             赢家币余额：<strong className="gold-text">{walletCoins}</strong>
           </span>
-          <span className="sb-hint">每局盈利离场自动按净赢额发放赢家币</span>
+          <span className="sb-hint">每局盈利离场按 1000 筹码基准折算发放赢家币（各筹码局购买力一致）</span>
         </div>
 
         {!connected && (
