@@ -724,7 +724,7 @@ export class PokerTableScene {
       const tex = createNameplateTexture(
         [
           { text: `#${i + 1} 空位`, color: '#e2e8f0', font: 'bold 42px "Microsoft YaHei", sans-serif' },
-          { text: '点击坐下', color: '#7dd3fc', font: 'bold 30px "Microsoft YaHei", sans-serif' },
+          { text: '等待玩家', color: '#7dd3fc', font: 'bold 30px "Microsoft YaHei", sans-serif' },
         ],
         'rgba(15, 23, 42, 0.78)',
         '#38bdf8'
@@ -1472,7 +1472,7 @@ export class PokerTableScene {
               font: 'bold 42px "Microsoft YaHei", sans-serif',
             },
             {
-              text: lockedSeated ? '等待玩家' : '点击坐下',
+              text: lockedSeated ? '等待玩家' : '等待玩家',
               color: showHover ? '#fef08a' : lockedSeated ? '#64748b' : '#7dd3fc',
               font: 'bold 30px "Microsoft YaHei", sans-serif',
             },

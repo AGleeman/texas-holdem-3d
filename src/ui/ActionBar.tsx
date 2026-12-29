@@ -161,9 +161,9 @@ export const ActionBar: React.FC<ActionBarProps> = ({
       isHandActive &&
       !selfSeat.folded &&
       selfSeat.holeCards?.length === 2 &&
-      !view.selfPrivate?.cheatedThisStreet &&
       !hasActiveQte
   );
+  const hasSpecifyPending = Boolean(view.selfPrivate?.bribeSpecifyPending);
 
   const canObject = Boolean(
     selfSeat &&
@@ -620,10 +620,13 @@ export const ActionBar: React.FC<ActionBarProps> = ({
                   </button>
                   <button
                     className="btn btn-cheat btn-sm"
-                    disabled={!canBribeCheat || selfSeat.chips < Math.min(view.config.bigBlind, Math.max(1, selfSeat.chips))}
+                    disabled={
+                      !hasSpecifyPending &&
+                      (!canBribeCheat || selfSeat.chips < Math.min(view.config.bigBlind, Math.max(1, selfSeat.chips)))
+                    }
                     onClick={onOpenBribeQte}
                   >
-                    贿赂荷官
+                    {hasSpecifyPending ? '指定发牌' : '贿赂荷官'}
                   </button>
                 </>
               )}

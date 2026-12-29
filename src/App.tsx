@@ -119,6 +119,7 @@ export function App() {
   const [drunkNow, setDrunkNow] = useState(() => Date.now());
 
   const autoSitAttemptKeyRef = useRef<string | null>(null);
+  const prevSpecifyPendingRef = useRef(false);
   const pendingWalkInRef = useRef(false);
   const hasViewRef = useRef(false);
   const hasSelfSeatRef = useRef(false);
@@ -336,7 +337,7 @@ export function App() {
   }, [view, showToast]);
 
   useEffect(() => {
-    if (!view || isLocal) {
+    if (!view || isLocal || !connected) {
       autoSitAttemptKeyRef.current = null;
       return;
     }
@@ -361,7 +362,7 @@ export function App() {
         ? preferred
         : emptySeats[Math.floor(Math.random() * emptySeats.length)];
     activeClientRef.current?.send({ type: 'SIT_DOWN', seatIndex: targetIdx });
-  }, [view, isLocal]);
+  }, [view, isLocal, connected]);
 
   useEffect(() => {
     if (!connected) return;
@@ -415,6 +416,14 @@ export function App() {
       }
     }
   }, [view, webglFallback, showToast]);
+
+  useEffect(() => {
+    const pendingNow = Boolean(view?.selfPrivate?.bribeSpecifyPending);
+    if (prevSpecifyPendingRef.current && !pendingNow) {
+      setShowBribeModal(false);
+    }
+    prevSpecifyPendingRef.current = pendingNow;
+  }, [view?.selfPrivate?.bribeSpecifyPending]);
 
   useEffect(() => {
     if (view?.selfPrivate?.activeSwapSession) setShowSwapModal(true);
@@ -534,6 +543,7 @@ export function App() {
         type: 'CREATE_ROOM',
         name: entry.name,
         playerToken: getOrCreatePlayerToken(),
+        autoSit: true,
         config: {
           startingChips: entry.startingChips,
           durationMinutes: entry.durationMinutes,
@@ -552,6 +562,8 @@ export function App() {
         roomCode: entry.roomCode,
         name: entry.name,
         playerToken: getOrCreatePlayerToken(),
+        autoSit: true,
+        preferredSeatIndex: loadSavedRoomSeat(entry.roomCode),
       });
     }
   }, []);
@@ -766,7 +778,7 @@ export function App() {
                           onClick={() => activeClientRef.current?.send({ type: 'SIT_DOWN', seatIndex: idx })}
                         >
                           <div className="fallback-seat-head">#{idx + 1} 空位</div>
-                          <div className="fallback-seat-sub">{selfSeat ? '等待入座' : '点击坐下'}</div>
+                          <div className="fallback-seat-sub">{selfSeat ? '等待入座' : '自动分配中…'}</div>
                         </button>
                       );
                     }
@@ -1104,7 +1116,6 @@ export function App() {
               }}
               onSpecifyDeal={(cardId) => {
                 activeClientRef.current?.send({ type: 'CHEAT_BRIBE_SPECIFY', cardId });
-                setShowBribeModal(false);
               }}
               onCancel={() => setShowBribeModal(false)}
             />

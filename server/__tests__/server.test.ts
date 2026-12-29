@@ -1331,4 +1331,63 @@ describe('WebSocket authoritative poker server', () => {
       if (c2Re) await c2Re.close();
     }
   });
+
+  it('atomically auto-seats player into preferredSeatIndex on JOIN_ROOM even after grace expiry', async () => {
+    srv = createPokerServer({
+      port: 0,
+      host: '127.0.0.1',
+      disconnectGraceMs: 80,
+      statsFilePath: null,
+      seedDefaultRoom: true,
+    });
+    const addr = await srv.listen();
+    const port = typeof addr === 'object' && addr ? addr.port : 3001;
+
+    const c1 = await openClient(port);
+    let c2: Awaited<ReturnType<typeof openClient>> | null = null;
+    try {
+      // First join & sit at seat #7 (index 6)
+      const id1P = c1.waitFor((m) => m.type === 'IDENTITY', 'c1 ID');
+      c1.send({
+        type: 'JOIN_ROOM',
+        roomCode: 'MAIN',
+        name: 'AutoSitter',
+        playerToken: 'TX-AUTO77',
+        autoSit: true,
+        preferredSeatIndex: 6,
+      });
+      await id1P;
+      const firstState = await c1.waitFor(
+        (m) => m.type === 'ROOM_STATE' && m.view.roomCode === 'MAIN',
+        'first state already seated'
+      );
+      expect(firstState.view.seats[6]?.isSelf).toBe(true);
+
+      // Disconnect long enough for grace timer to vacate seat #7
+      await c1.close();
+      await new Promise((r) => setTimeout(r, 180));
+
+      // Reconnect with autoSit: true & preferredSeatIndex: 6 -> FIRST ROOM_STATE is already seated back in seat #7!
+      c2 = await openClient(port);
+      const id2P = c2.waitFor((m) => m.type === 'IDENTITY', 'c2 ID');
+      c2.send({
+        type: 'JOIN_ROOM',
+        roomCode: 'MAIN',
+        name: 'AutoSitter',
+        playerToken: 'TX-AUTO77',
+        autoSit: true,
+        preferredSeatIndex: 6,
+      });
+      await id2P;
+      const reState = await c2.waitFor(
+        (m) => m.type === 'ROOM_STATE' && m.view.roomCode === 'MAIN',
+        'reconnect state already seated'
+      );
+      expect(reState.view.seats[6]?.isSelf).toBe(true);
+      expect(reState.view.seats[6]?.seatIndex).toBe(6);
+    } finally {
+      await c1.close();
+      if (c2) await c2.close();
+    }
+  });
 });

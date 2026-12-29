@@ -1667,7 +1667,6 @@ export function startCheatBribe(
   if (!player) return { ok: false, error: '未入座' };
   if (player.dead) return { ok: false, error: '已阵亡，无法操作' };
   if (player.folded) return { ok: false, error: '弃牌后无法贿赂荷官' };
-  if (player.cheatedThisStreet) return { ok: false, error: '本回合已经动过手脚，别太贪心' };
   if (player.activeSwapSession || player.activeBribeSession) {
     return { ok: false, error: '当前已有进行中的 QTE' };
   }

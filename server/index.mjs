@@ -219,6 +219,7 @@ export function createPokerServer(options = {}) {
       disconnectTimers: new Map(),
       cleanupTimer: null,
       lastRecordedHand: 0,
+      lastSeatByPlayer: new Map(),
     };
     rooms.set(code, entry);
     scheduleRoomExpiry(code);
@@ -827,6 +828,64 @@ export function createPokerServer(options = {}) {
     safeSend(ws, { type: 'ERROR', error });
   }
 
+  function seatPlayerWithPerks(room, roomCode, pid, seatIdx) {
+    const state = room.state;
+    const canSit =
+      Boolean(state.members[pid]) &&
+      !findPlayerSeat(state, pid) &&
+      Number.isInteger(seatIdx) &&
+      seatIdx >= 0 &&
+      seatIdx < 10 &&
+      !state.seats[seatIdx];
+    const roomCap = getMaxCarryoverChips(state.config);
+    const bonus = canSit ? statsStore.consumeCarryoverChips(pid, roomCap) : 0;
+    let res = sitDown(state, pid, seatIdx, bonus);
+    if (!res.ok && bonus > 0) {
+      statsStore.refundCarryoverChips(pid, bonus);
+    } else if (res.ok) {
+      if (room.lastSeatByPlayer) {
+        room.lastSeatByPlayer.set(pid, seatIdx);
+      }
+      if (statsStore.consumePendingFreeSpirit(pid)) {
+        const spiritRes = serveFreeSpirit(state, pid);
+        if (spiritRes.ok && spiritRes.effects?.waiterDelivery) {
+          res = {
+            ...res,
+            effects: { ...(res.effects || {}), waiterDelivery: spiritRes.effects.waiterDelivery },
+          };
+        }
+      }
+    }
+    return res;
+  }
+
+  function autoSitPlayerIfRequested(room, roomCode, pid, msg) {
+    if (!msg || msg.autoSit !== true) return;
+    const state = room.state;
+    if (findPlayerSeat(state, pid)) return;
+    const emptySeats = state.seats
+      .map((s, idx) => (s ? -1 : idx))
+      .filter((idx) => idx >= 0);
+    if (emptySeats.length === 0) return;
+
+    const rawPref = msg.preferredSeatIndex;
+    const prefNum = rawPref !== undefined && rawPref !== null && rawPref !== '' ? Number(rawPref) : NaN;
+    const memSeat = room.lastSeatByPlayer?.get(pid);
+    let targetIdx = -1;
+    if (Number.isInteger(prefNum) && prefNum >= 0 && prefNum < 10 && !state.seats[prefNum]) {
+      targetIdx = prefNum;
+    } else if (typeof memSeat === 'number' && Number.isInteger(memSeat) && memSeat >= 0 && memSeat < 10 && !state.seats[memSeat]) {
+      targetIdx = memSeat;
+    } else {
+      targetIdx = emptySeats[Math.floor(Math.random() * emptySeats.length)];
+    }
+
+    const res = seatPlayerWithPerks(room, roomCode, pid, targetIdx);
+    if (res.ok && res.effects) {
+      emitSideEffects(roomCode, res.effects);
+    }
+  }
+
   function handleMessage(ws, raw) {
     let msg;
     try {
@@ -858,7 +917,7 @@ export function createPokerServer(options = {}) {
       const roomCode = generateRoomCode(rooms);
       const state = createRoomState(roomCode, token, String(msg.name || '玩家'), msg.config || undefined);
       statsStore.ensurePlayer(token, String(msg.name || '玩家'));
-      rooms.set(roomCode, {
+      const createdRoom = {
         state,
         clients: new Map([[token, ws]]),
         botTimer: null,
@@ -870,9 +929,12 @@ export function createPokerServer(options = {}) {
         disconnectTimers: new Map(),
         cleanupTimer: null,
         lastRecordedHand: 0,
-      });
+        lastSeatByPlayer: new Map(),
+      };
+      rooms.set(roomCode, createdRoom);
       meta.roomCode = roomCode;
       safeSend(ws, { type: 'IDENTITY', playerId: token, roomCode });
+      autoSitPlayerIfRequested(createdRoom, roomCode, token, msg);
       broadcastRoomState(roomCode);
       scheduleRoomExpiry(roomCode);
       scheduleAutoDealIfNeeded(roomCode);
@@ -908,6 +970,7 @@ export function createPokerServer(options = {}) {
       joinRoom(room.state, token, String(msg.name || '玩家'));
       statsStore.ensurePlayer(token, String(msg.name || '玩家'));
       safeSend(ws, { type: 'IDENTITY', playerId: token, roomCode: code });
+      autoSitPlayerIfRequested(room, code, token, msg);
       broadcastRoomState(code);
       scheduleBotTurnIfNeeded(code);
       scheduleTurnTimeoutIfNeeded(code);
@@ -940,28 +1003,7 @@ export function createPokerServer(options = {}) {
 
     switch (type) {
       case 'SIT_DOWN': {
-        const seatIdx = Number(msg.seatIndex);
-        const canSit =
-          Boolean(state.members[pid]) &&
-          !findPlayerSeat(state, pid) &&
-          Number.isInteger(seatIdx) &&
-          seatIdx >= 0 &&
-          seatIdx < 10 &&
-          !state.seats[seatIdx];
-        const roomCap = getMaxCarryoverChips(state.config);
-        const bonus = canSit ? statsStore.consumeCarryoverChips(pid, roomCap) : 0;
-        res = sitDown(state, pid, seatIdx, bonus);
-        if (!res.ok && bonus > 0) {
-          statsStore.refundCarryoverChips(pid, bonus);
-        } else if (res.ok && statsStore.consumePendingFreeSpirit(pid)) {
-          const spiritRes = serveFreeSpirit(state, pid);
-          if (spiritRes.ok && spiritRes.effects?.waiterDelivery) {
-            res = {
-              ...res,
-              effects: { ...(res.effects || {}), waiterDelivery: spiritRes.effects.waiterDelivery },
-            };
-          }
-        }
+        res = seatPlayerWithPerks(room, roomCode, pid, Number(msg.seatIndex));
         break;
       }
       case 'STAND_UP':
@@ -1433,7 +1475,11 @@ export function createPokerServer(options = {}) {
 
     const ext = path.extname(filePath).toLowerCase();
     const contentType = MIME_TYPES[ext] || 'application/octet-stream';
-    res.writeHead(200, { 'Content-Type': contentType });
+    const headers = { 'Content-Type': contentType };
+    if (ext === '.html') {
+      headers['Cache-Control'] = 'no-cache, no-store, must-revalidate';
+    }
+    res.writeHead(200, headers);
     fs.createReadStream(filePath).pipe(res);
   });
 

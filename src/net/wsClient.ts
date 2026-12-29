@@ -355,6 +355,8 @@ export class GameWsClient implements GameTransport {
           roomCode: this.pendingRoomJoin.roomCode,
           name: this.pendingRoomJoin.name,
           playerToken: getOrCreatePlayerToken(),
+          autoSit: true,
+          preferredSeatIndex: loadSavedRoomSeat(this.pendingRoomJoin.roomCode),
         });
       }
     };

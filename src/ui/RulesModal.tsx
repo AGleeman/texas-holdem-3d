@@ -27,7 +27,7 @@ export const RulesModal: React.FC<RulesModalProps> = ({ onClose }) => {
             <h3>二、暗中换牌与贿赂荷官发牌</h3>
             <ul>
               <li><strong>暗中换牌：</strong>偷换自己的底牌，<strong>不限回合次数随时可换</strong>（每次换牌仍会触发细微破绽，可被他人指认）。</li>
-              <li><strong>贿赂荷官：</strong>专注操控发牌——<strong>指定下张公共牌</strong> / <strong>荷官暗发好牌</strong> / <strong>偷窥暗牌</strong>。</li>
+              <li><strong>贿赂荷官：</strong>专注操控发牌——<strong>指定下张公共牌</strong> / <strong>荷官暗发好牌</strong> / <strong>偷窥暗牌</strong>，<strong>不限回合次数随时可贿赂</strong>（每次同样触发细微破绽）。</li>
               <li><strong>QTE 操作：</strong>电脑端按<strong>空格键</strong>，手机端<strong>直接轻触 QTE 区域或底部按钮</strong>即可触发。</li>
               <li><strong>部位挂钩干扰（卡牌始终清晰）：</strong>缺右手微抖、缺双手抖动+轻度晃动、缺一只脚重度抖动+中度晃动、缺双脚抖动+旋转。</li>
               <li><strong>出千破绽与干扰：</strong>平时自然抖动幅度更明显、节奏很慢或很快；出千破绽则是幅度更小、节奏居中的局部微抖（依次对应右手、左手、右脚、左脚、鼻子、右眼、左眼单独抖动）。</li>

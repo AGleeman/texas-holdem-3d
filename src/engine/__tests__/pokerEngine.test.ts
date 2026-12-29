@@ -914,4 +914,36 @@ describe('pokerEngine lifecycle, dealing-only bribe, objection, and beheading', 
     joinRoom(st, 'p2', 'OfflineGuy');
     expect(st.seats[1]!.connected).toBe(true);
   });
+
+  it('allows unlimited dealer bribes per street and keeps specify-deal pending when picking an opponent-held card', () => {
+    const st = createRoomState('BRB2', 'p1', 'Host', { startingChips: 1000 });
+    joinRoom(st, 'p2', 'Opp');
+    sitDown(st, 'p1', 0);
+    sitDown(st, 'p2', 1);
+    expect(startGame(st, 'p1', () => 0.35, true).ok).toBe(true);
+
+    // First bribe in PREFLOP (SPECIFY_DEAL)
+    const b1 = startCheatBribe(st, 'p1', 100, 'SPECIFY_DEAL');
+    expect(b1.ok).toBe(true);
+    const r1 = resolveCheatBribe(st, 'p1', b1.data!.session.sessionId, true);
+    expect(r1.ok).toBe(true);
+    expect(st.seats[0]!.bribeSpecifyPending).toBe(true);
+
+    // Picking a card currently held by opponent fails and KEEPS bribeSpecifyPending true
+    const oppCard = st.seats[1]!.holeCards[0];
+    expect(specifyBribeDeal(st, 'p1', oppCard.id).ok).toBe(false);
+    expect(st.seats[0]!.bribeSpecifyPending).toBe(true);
+
+    // Retrying with a card in deck succeeds and clears bribeSpecifyPending
+    const deckCard = st.deck[0];
+    expect(specifyBribeDeal(st, 'p1', deckCard.id).ok).toBe(true);
+    expect(st.seats[0]!.bribeSpecifyPending).toBe(false);
+
+    // Second bribe in the VERY SAME street (PREFLOP) is allowed!
+    const b2 = startCheatBribe(st, 'p1', 100, 'PEEK');
+    expect(b2.ok).toBe(true);
+    expect(resolveCheatBribe(st, 'p1', b2.data!.session.sessionId, true).ok).toBe(true);
+    expect(st.seats[0]!.unpunishedCheatCount).toBe(2);
+    expect(st.street).toBe('PREFLOP');
+  });
 });
