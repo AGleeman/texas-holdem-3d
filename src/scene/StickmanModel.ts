@@ -370,9 +370,10 @@ export class StickmanRig {
     durationMs = 420,
     amplitude = 0.016,
     frequency = 9.5,
-    source: 'cheat' | 'idle' = 'cheat'
+    source: 'cheat' | 'idle' = 'cheat',
+    force = false
   ): void {
-    if (source === 'idle' && (this.dead || this.twitchRemaining > 0 || this.postCheatGrace > 0)) {
+    if (!force && source === 'idle' && (this.dead || this.twitchRemaining > 0 || this.postCheatGrace > 0)) {
       return;
     }
     this.twitchDuration = Math.max(0.15, durationMs / 1000);
@@ -382,6 +383,8 @@ export class StickmanRig {
     this.twitchSource = source;
     if (source === 'cheat') {
       this.postCheatGrace = 1.8;
+    } else if (force) {
+      this.postCheatGrace = 0;
     }
   }
 

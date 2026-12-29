@@ -85,6 +85,7 @@ export interface PeekInfo {
 }
 
 export interface RoomConfig {
+  roomName: string;
   startingChips: number;
   smallBlind: number;
   bigBlind: number;
@@ -195,6 +196,7 @@ export interface ActionLogEntry {
 
 export interface RoomState {
   roomCode: string;
+  roomName: string;
   hostPlayerId: string;
   config: RoomConfig;
   street: Street;
@@ -288,6 +290,7 @@ export interface ClientSelfPrivate {
 
 export interface ClientRoomView {
   roomCode: string;
+  roomName: string;
   hostPlayerId: string;
   selfPlayerId: string;
   isHost: boolean;

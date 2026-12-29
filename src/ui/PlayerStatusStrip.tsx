@@ -81,7 +81,8 @@ export const PlayerStatusStrip: React.FC<PlayerStatusStripProps> = ({
             <strong>单机</strong>
           ) : (
             <>
-              <strong>{view.roomCode}</strong>
+              <strong>{view.roomName || view.roomCode}</strong>
+              <span className="hud-room-code hide-xs">#{view.roomCode}</span>
               <button className="hud-link-btn" onClick={onCopyInvite}>
                 邀请
               </button>

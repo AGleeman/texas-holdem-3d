@@ -8,6 +8,7 @@ import type {
 
 export interface PublicRoomSummary {
   roomCode: string;
+  roomName?: string;
   hostName: string;
   playerCount: number;
   humanCount: number;
@@ -85,12 +86,13 @@ interface SavedRoomRef {
 
 function loadSavedRoom(): SavedRoomRef | null {
   try {
-    const raw = sessionStorage.getItem(ACTIVE_ROOM_KEY);
+    const raw = localStorage.getItem(ACTIVE_ROOM_KEY) || sessionStorage.getItem(ACTIVE_ROOM_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<SavedRoomRef>;
     if (!parsed.roomCode || typeof parsed.savedAt !== 'number') return null;
     if (Date.now() - parsed.savedAt > ACTIVE_ROOM_TTL_MS) {
-      sessionStorage.removeItem(ACTIVE_ROOM_KEY);
+      try { localStorage.removeItem(ACTIVE_ROOM_KEY); } catch {}
+      try { sessionStorage.removeItem(ACTIVE_ROOM_KEY); } catch {}
       return null;
     }
     return {
@@ -104,15 +106,25 @@ function loadSavedRoom(): SavedRoomRef | null {
 }
 
 function saveActiveRoom(roomCode: string, name: string): void {
+  const serialized = JSON.stringify({ roomCode: roomCode.toUpperCase(), name, savedAt: Date.now() });
   try {
-    const data: SavedRoomRef = { roomCode: roomCode.toUpperCase(), name, savedAt: Date.now() };
-    sessionStorage.setItem(ACTIVE_ROOM_KEY, JSON.stringify(data));
+    localStorage.setItem(ACTIVE_ROOM_KEY, serialized);
+  } catch {
+    // ignore storage errors
+  }
+  try {
+    sessionStorage.setItem(ACTIVE_ROOM_KEY, serialized);
   } catch {
     // ignore storage errors
   }
 }
 
 function clearSavedRoom(): void {
+  try {
+    localStorage.removeItem(ACTIVE_ROOM_KEY);
+  } catch {
+    // ignore storage errors
+  }
   try {
     sessionStorage.removeItem(ACTIVE_ROOM_KEY);
   } catch {

@@ -77,7 +77,7 @@ export const ScoreboardModal: React.FC<ScoreboardModalProps> = ({ view, onKickSe
                         {p.isSelf && <span className="self-tag">我</span>}
                         {p.isBot && <span className="bot-tag">AI</span>}
                       </div>
-                      {!p.isBot && <code className="player-id-mini">{p.playerId}</code>}
+                      {p.isSelf && <code className="player-id-mini">{p.playerId}</code>}
                     </td>
                     <td>
                       {!p.isBot && !p.connected ? (

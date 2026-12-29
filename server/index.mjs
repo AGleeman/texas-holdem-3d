@@ -155,7 +155,11 @@ export function createPokerServer(options = {}) {
       const seated = getOccupiedSeats(entry.state);
       out.push({
         roomCode: code,
-        hostName: entry.state.members[entry.state.hostPlayerId]?.name || '房主',
+        roomName: entry.state.roomName || `房间 ${code}`,
+        hostName:
+          entry.clients.size === 0
+            ? '暂无在线'
+            : entry.state.members[entry.state.hostPlayerId]?.name || '房主',
         playerCount: seated.length,
         humanCount: seated.filter((s) => !s.isBot).length,
         maxSeats: 10,
@@ -170,6 +174,18 @@ export function createPokerServer(options = {}) {
       });
     }
     return out;
+  }
+
+  function broadcastLobbyRoomList() {
+    if (!wss) return;
+    const payload = JSON.stringify({ type: 'ROOM_LIST', rooms: listPublicRooms() });
+    for (const ws of wss.clients) {
+      if (ws.readyState !== WebSocket.OPEN) continue;
+      const meta = socketMeta.get(ws);
+      if (meta && meta.roomCode === null) {
+        ws.send(payload);
+      }
+    }
   }
 
   function recordHandIfSettled(room) {
@@ -291,10 +307,17 @@ export function createPokerServer(options = {}) {
       const cur = rooms.get(roomCode);
       if (!cur) return;
       cur.expiryTimer = null;
+      if (cur.clients.size === 0) {
+        clearAllRoomTimers(cur);
+        rooms.delete(roomCode);
+        broadcastLobbyRoomList();
+        return;
+      }
       if (!isHandActive(cur.state)) {
         if (closeExpiredRoom(cur.state)) {
           clearAutoDeal(cur);
           broadcastRoomState(roomCode);
+          broadcastLobbyRoomList();
         }
       }
     }, delay);
@@ -511,6 +534,7 @@ export function createPokerServer(options = {}) {
         if (cur && cur.clients.size === 0) {
           clearAllRoomTimers(cur);
           rooms.delete(roomCode);
+          broadcastLobbyRoomList();
         }
       }, delay);
       if (typeof room.cleanupTimer.unref === 'function') room.cleanupTimer.unref();
@@ -587,6 +611,32 @@ export function createPokerServer(options = {}) {
     }, delay);
   }
 
+  function resetEmptyTimedRoomToWaiting(room) {
+    const st = room.state;
+    const isTimedOpen =
+      st.expiresAt !== null && Date.now() < st.expiresAt && st.street !== 'GAME_OVER';
+    if (!isTimedOpen || room.clients.size > 0) return;
+    clearBotTimer(room);
+    clearTurnTimeout(room);
+    clearAutoDeal(room);
+    st.street = 'WAITING';
+    st.currentTurnSeatIndex = null;
+    st.autoDealAt = null;
+    st.turnDeadlineAt = null;
+    st.pot = 0;
+    st.deadPotContribution = 0;
+    st.currentBet = 0;
+    st.riggedCommunityQueue = [];
+    for (const s of getOccupiedSeats(st)) {
+      s.holeCards = [];
+      s.folded = false;
+      s.allIn = false;
+      s.streetBet = 0;
+      s.totalContribution = 0;
+      s.actedThisStreet = false;
+    }
+  }
+
   function detachSocketFromRoom(ws, permanentLeave) {
     const meta = socketMeta.get(ws);
     if (!meta || !meta.roomCode) return;
@@ -603,12 +653,14 @@ export function createPokerServer(options = {}) {
       recordHandIfSettled(room);
       recordSeatSessionBeforeExit(room, playerId);
       leaveRoom(room.state, playerId);
+      resetEmptyTimedRoomToWaiting(room);
       broadcastRoomState(roomCode);
       scheduleBotTurnIfNeeded(roomCode);
       scheduleTurnTimeoutIfNeeded(roomCode);
       scheduleAutoDealIfNeeded(roomCode);
     } else {
       markPlayerDisconnected(room.state, playerId);
+      resetEmptyTimedRoomToWaiting(room);
       broadcastRoomState(roomCode);
       scheduleTurnTimeoutIfNeeded(roomCode);
       scheduleAutoDealIfNeeded(roomCode);
@@ -621,16 +673,19 @@ export function createPokerServer(options = {}) {
         recordHandIfSettled(cur);
         recordSeatSessionBeforeExit(cur, playerId);
         leaveRoom(cur.state, playerId);
+        resetEmptyTimedRoomToWaiting(cur);
         broadcastRoomState(roomCode);
         scheduleBotTurnIfNeeded(roomCode);
         scheduleTurnTimeoutIfNeeded(roomCode);
         scheduleAutoDealIfNeeded(roomCode);
         scheduleCleanupIfEmpty(roomCode);
+        broadcastLobbyRoomList();
       }, disconnectGraceMs);
       if (typeof timer.unref === 'function') timer.unref();
       room.disconnectTimers.set(playerId, timer);
     }
     scheduleCleanupIfEmpty(roomCode);
+    broadcastLobbyRoomList();
   }
 
   function sendError(ws, error) {
@@ -686,6 +741,7 @@ export function createPokerServer(options = {}) {
       broadcastRoomState(roomCode);
       scheduleRoomExpiry(roomCode);
       scheduleAutoDealIfNeeded(roomCode);
+      broadcastLobbyRoomList();
       return;
     }
 
@@ -721,6 +777,7 @@ export function createPokerServer(options = {}) {
       scheduleBotTurnIfNeeded(code);
       scheduleTurnTimeoutIfNeeded(code);
       scheduleAutoDealIfNeeded(code);
+      broadcastLobbyRoomList();
       return;
     }
 
@@ -793,6 +850,7 @@ export function createPokerServer(options = {}) {
         if (res.ok) {
           scheduleRoomExpiry(roomCode);
           scheduleTurnTimeoutIfNeeded(roomCode);
+          broadcastLobbyRoomList();
         }
         break;
       case 'REBUY':
@@ -904,8 +962,39 @@ export function createPokerServer(options = {}) {
     }
 
     if (pathname === '/api/leaderboard') {
+      const viewer = reqUrl.searchParams.get('viewer') || '';
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ ok: true, players: statsStore.getLeaderboard(30) }));
+      res.end(JSON.stringify({ ok: true, players: statsStore.getLeaderboard(30, viewer) }));
+      return;
+    }
+
+    if (pathname === '/api/accounts/merge' && req.method === 'POST') {
+      let body = '';
+      let aborted = false;
+      req.on('data', (chunk) => {
+        if (aborted) return;
+        body += chunk.toString('utf-8');
+        if (body.length > 4096) {
+          aborted = true;
+          res.writeHead(413, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ ok: false, error: '请求体过大' }));
+          req.destroy();
+        }
+      });
+      req.on('end', () => {
+        if (aborted) return;
+        let parsed;
+        try {
+          parsed = JSON.parse(body || '{}');
+        } catch {
+          res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ ok: false, error: '无效的 JSON 请求' }));
+          return;
+        }
+        const mergeRes = statsStore.mergeAccounts(parsed.sourceId, parsed.targetId);
+        res.writeHead(mergeRes.ok ? 200 : 400, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify(mergeRes));
+      });
       return;
     }
 

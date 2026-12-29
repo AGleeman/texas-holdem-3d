@@ -24,7 +24,8 @@ import { PenaltyBanner } from './ui/PenaltyBanner.js';
 import { ScoreboardModal } from './ui/ScoreboardModal.js';
 import { RedeemModal } from './ui/RedeemModal.js';
 import { RulesModal } from './ui/RulesModal.js';
-import { HistoryModal } from './ui/HistoryModal.js';
+import { TwitchDemoModal } from './ui/TwitchDemoModal.js';
+import { HistoryModal, type HistoryTab } from './ui/HistoryModal.js';
 import { DevilIntroOverlay, type IntroPhase } from './ui/DevilIntroOverlay.js';
 import { DevilExitOverlay, type DevilExitData } from './ui/DevilExitOverlay.js';
 import { Card2D } from './ui/Card2D.js';
@@ -37,6 +38,7 @@ type PendingRoomEntry =
       durationMinutes: number;
       autoDeal: boolean;
       turnTimeoutSeconds: number;
+      roomName: string;
     }
   | {
       mode: 'create';
@@ -45,6 +47,7 @@ type PendingRoomEntry =
       durationMinutes: number;
       autoDeal: boolean;
       turnTimeoutSeconds: number;
+      roomName: string;
     }
   | { mode: 'join'; roomCode: string; name: string };
 
@@ -76,9 +79,12 @@ export function App() {
   const [yawDeg, setYawDeg] = useState(0);
   const [webglFallback, setWebglFallback] = useState(false);
   const [showRules, setShowRules] = useState(false);
+  const [showTwitchDemo, setShowTwitchDemo] = useState(false);
   const [showScoreboard, setShowScoreboard] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
+  const [historyInitialTab, setHistoryInitialTab] = useState<HistoryTab>('profile');
   const [playerId, setPlayerId] = useState(() => getOrCreatePlayerToken());
+  const [savedName, setSavedName] = useState(() => loadSavedName());
   const [showRedeemModal, setShowRedeemModal] = useState(false);
   const [showSwapModal, setShowSwapModal] = useState(false);
   const [showBribeModal, setShowBribeModal] = useState(false);
@@ -339,17 +345,68 @@ export function App() {
   );
 
   const handleChangePlayerId = useCallback(
-    (rawId: string) => {
+    async (rawId: string, prevIdForMergeHint?: string) => {
       const next = setPlayerToken(rawId);
       if (!next) {
         showToast('ID 格式无效（需 4–24 位字母、数字或短横线）');
         return;
       }
       setPlayerId(next);
+      try {
+        const res = await fetch(`/api/stats/${encodeURIComponent(next)}`);
+        if (res.ok) {
+          const data = (await res.json()) as {
+            ok: boolean;
+            stats: { name?: string; handsPlayed?: number } | null;
+          };
+          if (data.ok && data.stats) {
+            if (data.stats.name) {
+              saveName(data.stats.name);
+              setSavedName(data.stats.name);
+            }
+            const mergeHint =
+              prevIdForMergeHint && prevIdForMergeHint !== next
+                ? `（如需合并旧 ID ${prevIdForMergeHint}，请在「多端同步 / 合并」中操作）`
+                : '';
+            showToast(
+              `跨端登录成功！欢迎回来，${data.stats.name || next}（已同步 ${data.stats.handsPlayed ?? 0} 手战绩）${mergeHint}`
+            );
+            return;
+          }
+        }
+      } catch {
+        // Offline or unreachable stats API; still switch token locally
+      }
       showToast(`已切换专属 ID 为 ${next}`);
     },
     [showToast]
   );
+
+  const handleCopySyncLink = useCallback(() => {
+    const url = `${window.location.origin}${window.location.pathname}?syncId=${encodeURIComponent(playerId)}`;
+    navigator.clipboard?.writeText(url).then(
+      () => showToast('已复制一键跨端同步链接（请勿发到公开群）'),
+      () => showToast(`同步链接：${url}`)
+    );
+  }, [playerId, showToast]);
+
+  useEffect(() => {
+    try {
+      const url = new URL(window.location.href);
+      const syncId = (url.searchParams.get('syncId') || '').trim().toUpperCase();
+      if (!syncId) return;
+      const prevId = getOrCreatePlayerToken();
+      url.searchParams.delete('syncId');
+      window.history.replaceState({}, '', url.toString());
+      if (syncId !== prevId) {
+        void handleChangePlayerId(syncId, prevId);
+      } else {
+        showToast(`当前已登录专属 ID：${syncId}`);
+      }
+    } catch {
+      // ignore invalid URL
+    }
+  }, [handleChangePlayerId, showToast]);
 
   const executeRoomEntry = useCallback((entry: PendingRoomEntry) => {
     if (entry.mode === 'local') {
@@ -365,6 +422,7 @@ export function App() {
           durationMinutes: entry.durationMinutes,
           autoDeal: entry.autoDeal,
           turnTimeoutSeconds: entry.turnTimeoutSeconds,
+          roomName: entry.roomName,
         },
       });
     } else if (entry.mode === 'create') {
@@ -380,6 +438,7 @@ export function App() {
           durationMinutes: entry.durationMinutes,
           autoDeal: entry.autoDeal,
           turnTimeoutSeconds: entry.turnTimeoutSeconds,
+          roomName: entry.roomName,
         },
       });
     } else {
@@ -400,9 +459,11 @@ export function App() {
     startingChips: number,
     durationMinutes: number,
     autoDeal: boolean,
-    turnTimeoutSeconds: number
+    turnTimeoutSeconds: number,
+    roomName: string
   ) => {
     saveName(name);
+    setSavedName(name);
     setLobbyError(null);
     clearIntroTimers();
     setPendingEntry({
@@ -412,6 +473,7 @@ export function App() {
       durationMinutes,
       autoDeal,
       turnTimeoutSeconds,
+      roomName,
     });
     setIntroPhase('devil_ask');
   };
@@ -421,9 +483,11 @@ export function App() {
     startingChips: number,
     durationMinutes: number,
     autoDeal: boolean,
-    turnTimeoutSeconds: number
+    turnTimeoutSeconds: number,
+    roomName: string
   ) => {
     saveName(name);
+    setSavedName(name);
     setLobbyError(null);
     clearIntroTimers();
     setPendingEntry({
@@ -433,12 +497,14 @@ export function App() {
       durationMinutes,
       autoDeal,
       turnTimeoutSeconds,
+      roomName,
     });
     setIntroPhase('devil_ask');
   };
 
   const handleJoinRoom = (roomCode: string, name: string) => {
     saveName(name);
+    setSavedName(name);
     setLobbyError(null);
     clearIntroTimers();
     setPendingEntry({ mode: 'join', roomCode, name });
@@ -521,12 +587,21 @@ export function App() {
         <LobbyScreen
           connected={connected}
           playerId={playerId}
-          initialName={loadSavedName()}
+          initialName={savedName}
           initialRoomCode={initialRoomFromUrl}
           rooms={rooms}
           error={lobbyError}
           onChangePlayerId={handleChangePlayerId}
-          onOpenHistory={() => setShowHistory(true)}
+          onCopyId={handleCopyId}
+          onOpenHistory={() => {
+            setHistoryInitialTab('profile');
+            setShowHistory(true);
+          }}
+          onOpenSync={() => {
+            setHistoryInitialTab('sync');
+            setShowHistory(true);
+          }}
+          onOpenTwitchDemo={() => setShowTwitchDemo(true)}
           onStartLocal={handleStartLocal}
           onCreateRoom={handleCreateRoom}
           onJoinRoom={handleJoinRoom}
@@ -687,7 +762,10 @@ export function App() {
             onCopyInvite={handleCopyInvite}
             onResetYaw={() => sceneRef.current?.resetCameraYaw()}
             onOpenScoreboard={() => setShowScoreboard(true)}
-            onOpenHistory={() => setShowHistory(true)}
+            onOpenHistory={() => {
+              setHistoryInitialTab('profile');
+              setShowHistory(true);
+            }}
             onOpenRules={() => setShowRules(true)}
             onLeaveRoom={handleRequestLeaveRoom}
           />
@@ -926,10 +1004,15 @@ export function App() {
 
       {showRules && <RulesModal onClose={() => setShowRules(false)} />}
 
+      {showTwitchDemo && <TwitchDemoModal onClose={() => setShowTwitchDemo(false)} />}
+
       {showHistory && (
         <HistoryModal
           selfPlayerId={playerId}
           connected={connected}
+          initialTab={historyInitialTab}
+          onChangePlayerId={(id) => handleChangePlayerId(id)}
+          onCopySyncLink={handleCopySyncLink}
           onClose={() => setShowHistory(false)}
           onCopyId={handleCopyId}
         />

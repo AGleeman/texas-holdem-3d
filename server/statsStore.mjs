@@ -211,7 +211,54 @@ export function createStatsStore(filePath = null) {
       return players.get(id) ?? null;
     },
 
-    getLeaderboard(limit = 30) {
+    mergeAccounts(sourceId, targetId) {
+      const srcId = normalizeId(sourceId);
+      const dstId = normalizeId(targetId);
+      if (!srcId || !dstId) {
+        return { ok: false, error: '请填写有效的专属 ID' };
+      }
+      if (srcId === dstId) {
+        return { ok: false, error: '不能合并到同一个账号' };
+      }
+      const src = players.get(srcId);
+      if (!src) {
+        return { ok: false, error: `未找到待合并账号 ${srcId} 的战绩记录` };
+      }
+      const existingDst = players.get(dstId);
+      const dst = existingDst
+        ? existingDst
+        : createEmptyPlayerStats(dstId, src.name);
+
+      dst.handsPlayed += src.handsPlayed || 0;
+      dst.handsWon += src.handsWon || 0;
+      dst.sessionsPlayed += src.sessionsPlayed || 0;
+      dst.totalNetProfit += src.totalNetProfit || 0;
+      dst.bestSingleProfit = Math.max(dst.bestSingleProfit || 0, src.bestSingleProfit || 0);
+      dst.soulsClaimed += src.soulsClaimed || 0;
+      dst.escapedAlive += src.escapedAlive || 0;
+      dst.partsCut += src.partsCut || 0;
+      dst.partsRedeemed += src.partsRedeemed || 0;
+      dst.cheatsCaught += src.cheatsCaught || 0;
+      dst.objectionsWon += src.objectionsWon || 0;
+      dst.beheadings += src.beheadings || 0;
+      dst.lastPlayedAt = Math.max(dst.lastPlayedAt || 0, src.lastPlayedAt || 0);
+
+      const mergedSessions = [
+        ...(Array.isArray(dst.recentSessions) ? dst.recentSessions : []),
+        ...(Array.isArray(src.recentSessions) ? src.recentSessions : []),
+      ]
+        .sort((a, b) => (b.endedAt || 0) - (a.endedAt || 0))
+        .slice(0, MAX_RECENT_SESSIONS);
+      dst.recentSessions = mergedSessions;
+
+      players.set(dstId, dst);
+      players.delete(srcId);
+      saveToDisk();
+      return { ok: true, stats: dst, mergedFrom: srcId };
+    },
+
+    getLeaderboard(limit = 30, viewerPlayerId = null) {
+      const viewerNorm = normalizeId(viewerPlayerId);
       return Array.from(players.values())
         .sort((a, b) => {
           if (b.totalNetProfit !== a.totalNetProfit) return b.totalNetProfit - a.totalNetProfit;
@@ -220,7 +267,7 @@ export function createStatsStore(filePath = null) {
         })
         .slice(0, Math.max(1, Math.min(100, limit)))
         .map((p) => ({
-          playerId: p.playerId,
+          isSelf: viewerNorm !== '' && p.playerId === viewerNorm,
           name: p.name,
           handsPlayed: p.handsPlayed,
           handsWon: p.handsWon,

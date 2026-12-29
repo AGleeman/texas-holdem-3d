@@ -46,6 +46,7 @@ export const MAX_SEATS = 10;
 export const SWAP_CANDIDATE_COUNT = 12;
 
 export const DEFAULT_ROOM_CONFIG: RoomConfig = {
+  roomName: '',
   startingChips: 1000,
   smallBlind: 10,
   bigBlind: 20,
@@ -110,7 +111,10 @@ export function createRoomState(
     Number.isFinite(rawTurnTimeout) && rawTurnTimeout > 0
       ? Math.max(5, Math.min(300, rawTurnTimeout))
       : 0;
+  const cleanHostName = sanitizeName(hostName);
+  const roomName = sanitizeRoomName(partialConfig?.roomName, cleanHostName);
   const config: RoomConfig = {
+    roomName,
     startingChips,
     smallBlind,
     bigBlind,
@@ -122,6 +126,7 @@ export function createRoomState(
   };
   const state: RoomState = {
     roomCode,
+    roomName,
     hostPlayerId,
     config,
     street: 'WAITING',
@@ -141,7 +146,7 @@ export function createRoomState(
     members: {
       [hostPlayerId]: {
         playerId: hostPlayerId,
-        name: sanitizeName(hostName),
+        name: cleanHostName,
         connected: true,
         seatIndex: null,
       },
@@ -165,6 +170,11 @@ export function createRoomState(
 function sanitizeName(name: string): string {
   const trimmed = (name || '').trim().slice(0, 14);
   return trimmed || '无名火柴人';
+}
+
+function sanitizeRoomName(raw: unknown, fallbackHostName: string): string {
+  const trimmed = typeof raw === 'string' ? raw.trim().slice(0, 20) : '';
+  return trimmed || `${fallbackHostName}的牌局`;
 }
 
 export function findPlayerSeat(state: RoomState, playerId: string): SeatPlayer | null {
@@ -565,6 +575,12 @@ export function updateConfig(
     const raw = Math.floor(Number(partial.turnTimeoutSeconds));
     state.config.turnTimeoutSeconds =
       Number.isFinite(raw) && raw > 0 ? Math.max(5, Math.min(300, raw)) : 0;
+  }
+  if (partial.roomName !== undefined) {
+    const fallback = state.members[state.hostPlayerId]?.name || '房主';
+    const nextRoomName = sanitizeRoomName(partial.roomName, fallback);
+    state.config.roomName = nextRoomName;
+    state.roomName = nextRoomName;
   }
   state.updatedAt = Date.now();
   return { ok: true };
@@ -1989,6 +2005,7 @@ export function buildClientView(state: RoomState, viewerPlayerId: string): Clien
 
   return {
     roomCode: state.roomCode,
+    roomName: state.roomName,
     hostPlayerId: state.hostPlayerId,
     selfPlayerId: viewerPlayerId,
     isHost: state.hostPlayerId === viewerPlayerId,

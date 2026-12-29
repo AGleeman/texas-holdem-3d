@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import type { PublicRoomSummary } from '../net/wsClient.js';
 
 interface LobbyScreenProps {
@@ -9,20 +9,25 @@ interface LobbyScreenProps {
   rooms: PublicRoomSummary[];
   error: string | null;
   onChangePlayerId: (id: string) => void;
+  onCopyId: (id: string) => void;
   onOpenHistory: () => void;
+  onOpenSync: () => void;
+  onOpenTwitchDemo: () => void;
   onStartLocal: (
     name: string,
     startingChips: number,
     durationMinutes: number,
     autoDeal: boolean,
-    turnTimeoutSeconds: number
+    turnTimeoutSeconds: number,
+    roomName: string
   ) => void;
   onCreateRoom: (
     name: string,
     startingChips: number,
     durationMinutes: number,
     autoDeal: boolean,
-    turnTimeoutSeconds: number
+    turnTimeoutSeconds: number,
+    roomName: string
   ) => void;
   onJoinRoom: (roomCode: string, name: string) => void;
   onRefreshRooms: () => void;
@@ -66,7 +71,10 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
   rooms,
   error,
   onChangePlayerId,
+  onCopyId,
   onOpenHistory,
+  onOpenSync,
+  onOpenTwitchDemo,
   onStartLocal,
   onCreateRoom,
   onJoinRoom,
@@ -74,6 +82,7 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
   onOpenRules,
 }) => {
   const [name, setName] = useState(initialName || '火柴人玩家');
+  const [roomName, setRoomName] = useState('');
   const [chipsText, setChipsText] = useState('1000');
   const [durationMinutes, setDurationMinutes] = useState(60);
   const [autoDeal, setAutoDeal] = useState(true);
@@ -82,7 +91,12 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
   const [editingId, setEditingId] = useState(false);
   const [idDraft, setIdDraft] = useState(playerId);
 
+  useEffect(() => {
+    if (initialName) setName(initialName);
+  }, [initialName]);
+
   const validName = name.trim() || '火柴人玩家';
+  const validRoomName = roomName.trim().slice(0, 20);
   const parsedChips = Math.floor(Number(chipsText));
   const safeChips = Number.isFinite(parsedChips) && parsedChips >= 100 ? Math.min(100000, parsedChips) : 1000;
   const previewSb = Math.max(1, Math.round(safeChips / 100));
@@ -103,7 +117,10 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
           <span className={`conn-pill ${connected ? 'conn-ok' : 'conn-wait'}`}>
             {connected ? '多人服务器已连接' : '正在连接多人服务器…（离线时可先单人练习）'}
           </span>
-          <div style={{ display: 'flex', gap: 6 }}>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <button className="btn btn-cheat btn-sm" onClick={onOpenTwitchDemo}>
+              出千演示
+            </button>
             <button className="btn btn-secondary btn-sm" onClick={onOpenHistory}>
               历史战绩
             </button>
@@ -116,17 +133,31 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
         <div className="lobby-id-strip">
           {!editingId ? (
             <>
-              <span className="lobby-id-label">专属 ID</span>
+              <span className="lobby-id-label">专属 ID（仅自己可见）</span>
               <code className="player-id-code">{playerId}</code>
               <button
                 type="button"
                 className="btn btn-ghost btn-xs"
+                onClick={() => onCopyId(playerId)}
+              >
+                复制
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost btn-xs"
                 onClick={() => {
-                  setIdDraft(playerId);
+                  setIdDraft('');
                   setEditingId(true);
                 }}
               >
-                更换/找回
+                跨端登录
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-xs"
+                onClick={onOpenSync}
+              >
+                同步 / 合并
               </button>
             </>
           ) : (
@@ -168,6 +199,17 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="输入昵称"
+            />
+          </label>
+
+          <label className="field-label">
+            自定义房间名（选填，留空自动生成）
+            <input
+              type="text"
+              maxLength={20}
+              value={roomName}
+              onChange={(e) => setRoomName(e.target.value)}
+              placeholder="如：周五深夜德州局"
             />
           </label>
 
@@ -243,7 +285,14 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
               className="btn btn-gold btn-lg"
               disabled={!connected}
               onClick={() =>
-                onCreateRoom(validName, safeChips, durationMinutes, autoDeal, turnTimeoutSeconds)
+                onCreateRoom(
+                  validName,
+                  safeChips,
+                  durationMinutes,
+                  autoDeal,
+                  turnTimeoutSeconds,
+                  validRoomName
+                )
               }
             >
               创建多人房间（{durationMinutes > 0 ? `${durationMinutes}分钟 · ` : ''}{safeChips} 筹码）
@@ -281,7 +330,10 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                     <div key={r.roomCode} className="room-item">
                       <div>
                         <div className="room-item-title">
-                          房间 <strong>{r.roomCode}</strong> · 房主 {r.hostName}
+                          <strong>{r.roomName || `房间 ${r.roomCode}`}</strong>
+                          <code className="room-code-tag">{r.roomCode}</code>
+                          {' · '}
+                          {r.humanCount > 0 ? `房主 ${r.hostName}` : '当前无人 · 随时可加入'}
                         </div>
                         <div className="room-item-meta">
                           {r.playerCount}/{r.maxSeats} 人 · 盲注 {r.blinds} · {r.street === 'WAITING' ? '等待中' : `第 ${r.handNumber} 手`}
@@ -307,7 +359,14 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
           <button
             className="btn btn-secondary"
             onClick={() =>
-              onStartLocal(validName, safeChips, durationMinutes, autoDeal, turnTimeoutSeconds)
+              onStartLocal(
+                validName,
+                safeChips,
+                durationMinutes,
+                autoDeal,
+                turnTimeoutSeconds,
+                validRoomName
+              )
             }
           >
             单人本地练习（免服务器 · 可加 AI）

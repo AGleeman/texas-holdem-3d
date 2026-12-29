@@ -397,9 +397,14 @@ describe('WebSocket authoritative poker server', () => {
       expect(alphaJson.stats.sessionsPlayed).toBe(1);
       expect(alphaJson.stats.recentSessions).toHaveLength(1);
 
-      const boardRes = await fetch(`http://127.0.0.1:${port}/api/leaderboard`);
+      const boardRes = await fetch(`http://127.0.0.1:${port}/api/leaderboard?viewer=TX-ALPHA1`);
       const boardJson = await boardRes.json();
       expect(boardJson.players.length).toBeGreaterThanOrEqual(2);
+      // Private IDs MUST never be exposed on the public leaderboard
+      for (const row of boardJson.players) {
+        expect(row.playerId).toBeUndefined();
+      }
+      expect(boardJson.players.some((p: any) => p.isSelf === true)).toBe(true);
       expect(fs.existsSync(statsFile)).toBe(true);
     } finally {
       await c1.close();
@@ -585,6 +590,113 @@ describe('WebSocket authoritative poker server', () => {
       await c1.close();
       await c2.close();
       await c3.close();
+    }
+  });
+
+  it('keeps named empty timed rooms listed until expiry and supports private leaderboard + cross-device account merge', async () => {
+    srv = createPokerServer({
+      port: 0,
+      host: '127.0.0.1',
+      botDelayMinMs: 20,
+      botDelayMaxMs: 40,
+      statsFilePath: null,
+    });
+    const addr = await srv.listen();
+    const port = typeof addr === 'object' && addr ? addr.port : 3001;
+
+    const cMain = await openClient(port);
+    const cPhone = await openClient(port);
+    const cJoin = await openClient(port);
+
+    try {
+      // 1. Create custom-named 60-minute room
+      const idMainP = cMain.waitFor((m) => m.type === 'IDENTITY', 'cMain ID');
+      cMain.send({
+        type: 'CREATE_ROOM',
+        name: '老王电脑',
+        playerToken: 'TX-MAIN01',
+        config: { roomName: '周五深夜德州局', startingChips: 1000, durationMinutes: 60 },
+      });
+      const { roomCode } = await idMainP;
+
+      // Also join with second device account TX-PHONE2 and play 1 hand so both have stats
+      const idPhoneP = cPhone.waitFor((m) => m.type === 'IDENTITY', 'cPhone ID');
+      cPhone.send({ type: 'JOIN_ROOM', roomCode, name: '老王手机', playerToken: 'TX-PHONE2' });
+      await idPhoneP;
+
+      cMain.send({ type: 'SIT_DOWN', seatIndex: 0 });
+      cPhone.send({ type: 'SIT_DOWN', seatIndex: 1 });
+      await cMain.waitFor(
+        (m) => m.type === 'ROOM_STATE' && Boolean(m.view.seats[0] && m.view.seats[1]),
+        'both seated'
+      );
+
+      cMain.send({ type: 'START_GAME', force: true });
+      const pre = await cMain.waitFor(
+        (m) => m.type === 'ROOM_STATE' && m.view.street === 'PREFLOP',
+        'hand started'
+      );
+      const folder = pre.view.currentTurnSeatIndex === 0 ? cMain : cPhone;
+      folder.send({ type: 'BET_ACTION', action: 'FOLD' });
+      await cMain.waitFor(
+        (m) => m.type === 'ROOM_STATE' && m.view.street === 'SHOWDOWN',
+        'hand settled'
+      );
+
+      // Both players leave -> room MUST remain in /api/rooms with custom name and 0 players!
+      const mainLeftP = cMain.waitFor((m) => m.type === 'LEFT_ROOM', 'cMain LEFT_ROOM');
+      const phoneLeftP = cPhone.waitFor((m) => m.type === 'LEFT_ROOM', 'cPhone LEFT_ROOM');
+      cMain.send({ type: 'LEAVE_ROOM' });
+      cPhone.send({ type: 'LEAVE_ROOM' });
+      await Promise.all([mainLeftP, phoneLeftP]);
+
+      const roomsRes = await fetch(`http://127.0.0.1:${port}/api/rooms`);
+      const roomsJson = await roomsRes.json();
+      const targetRoom = roomsJson.rooms.find((r: any) => r.roomCode === roomCode);
+      expect(targetRoom).toBeTruthy();
+      expect(targetRoom.roomName).toBe('周五深夜德州局');
+      expect(targetRoom.playerCount).toBe(0);
+      expect(targetRoom.humanCount).toBe(0);
+
+      // A new player joins the empty timed room anytime and becomes host
+      const joinIdP = cJoin.waitFor((m) => m.type === 'IDENTITY', 'cJoin ID');
+      cJoin.send({ type: 'JOIN_ROOM', roomCode, name: '新来的', playerToken: 'TX-NEW003' });
+      await joinIdP;
+      const joinState = await cJoin.waitFor(
+        (m) => m.type === 'ROOM_STATE' && m.view.roomCode === roomCode && m.view.isHost === true,
+        'newcomer joined empty timed room and became host'
+      );
+      expect(joinState.view.roomName).toBe('周五深夜德州局');
+
+      // 2. Leaderboard hides playerId and shows 3 separate entries (TX-MAIN01, TX-PHONE2, TX-NEW003) before merge
+      const beforeRes = await fetch(`http://127.0.0.1:${port}/api/leaderboard?viewer=TX-MAIN01`);
+      const beforeJson = await beforeRes.json();
+      expect(beforeJson.players.length).toBe(3);
+      expect(beforeJson.players.every((p: any) => p.playerId === undefined)).toBe(true);
+      expect(beforeJson.players.filter((p: any) => p.isSelf).length).toBe(1);
+
+      // 3. Merge TX-PHONE2 into TX-MAIN01 -> sums handsPlayed (1+1=2) and removes duplicate entry!
+      const mergeRes = await fetch(`http://127.0.0.1:${port}/api/accounts/merge`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sourceId: 'TX-PHONE2', targetId: 'TX-MAIN01' }),
+      });
+      expect(mergeRes.ok).toBe(true);
+      const mergeJson = await mergeRes.json();
+      expect(mergeJson.ok).toBe(true);
+      expect(mergeJson.stats.handsPlayed).toBe(2);
+
+      const afterRes = await fetch(`http://127.0.0.1:${port}/api/leaderboard?viewer=TX-MAIN01`);
+      const afterJson = await afterRes.json();
+      expect(afterJson.players.length).toBe(2);
+      const mergedSelf = afterJson.players.find((p: any) => p.isSelf === true);
+      expect(mergedSelf).toBeTruthy();
+      expect(mergedSelf.playerId).toBeUndefined();
+      expect(mergedSelf.handsPlayed).toBe(2);
+    } finally {
+      await cMain.close();
+      await cPhone.close();
+      await cJoin.close();
     }
   });
 });
