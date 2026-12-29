@@ -30,8 +30,22 @@ import { DevilExitOverlay, type DevilExitData } from './ui/DevilExitOverlay.js';
 import { Card2D } from './ui/Card2D.js';
 
 type PendingRoomEntry =
-  | { mode: 'local'; name: string; startingChips: number; durationMinutes: number; autoDeal: boolean }
-  | { mode: 'create'; name: string; startingChips: number; durationMinutes: number; autoDeal: boolean }
+  | {
+      mode: 'local';
+      name: string;
+      startingChips: number;
+      durationMinutes: number;
+      autoDeal: boolean;
+      turnTimeoutSeconds: number;
+    }
+  | {
+      mode: 'create';
+      name: string;
+      startingChips: number;
+      durationMinutes: number;
+      autoDeal: boolean;
+      turnTimeoutSeconds: number;
+    }
   | { mode: 'join'; roomCode: string; name: string };
 
 const SPOKEN_SUIT: Record<Card['suit'], string> = {
@@ -350,6 +364,7 @@ export function App() {
           startingChips: entry.startingChips,
           durationMinutes: entry.durationMinutes,
           autoDeal: entry.autoDeal,
+          turnTimeoutSeconds: entry.turnTimeoutSeconds,
         },
       });
     } else if (entry.mode === 'create') {
@@ -364,6 +379,7 @@ export function App() {
           startingChips: entry.startingChips,
           durationMinutes: entry.durationMinutes,
           autoDeal: entry.autoDeal,
+          turnTimeoutSeconds: entry.turnTimeoutSeconds,
         },
       });
     } else {
@@ -383,12 +399,20 @@ export function App() {
     name: string,
     startingChips: number,
     durationMinutes: number,
-    autoDeal: boolean
+    autoDeal: boolean,
+    turnTimeoutSeconds: number
   ) => {
     saveName(name);
     setLobbyError(null);
     clearIntroTimers();
-    setPendingEntry({ mode: 'local', name, startingChips, durationMinutes, autoDeal });
+    setPendingEntry({
+      mode: 'local',
+      name,
+      startingChips,
+      durationMinutes,
+      autoDeal,
+      turnTimeoutSeconds,
+    });
     setIntroPhase('devil_ask');
   };
 
@@ -396,12 +420,20 @@ export function App() {
     name: string,
     startingChips: number,
     durationMinutes: number,
-    autoDeal: boolean
+    autoDeal: boolean,
+    turnTimeoutSeconds: number
   ) => {
     saveName(name);
     setLobbyError(null);
     clearIntroTimers();
-    setPendingEntry({ mode: 'create', name, startingChips, durationMinutes, autoDeal });
+    setPendingEntry({
+      mode: 'create',
+      name,
+      startingChips,
+      durationMinutes,
+      autoDeal,
+      turnTimeoutSeconds,
+    });
     setIntroPhase('devil_ask');
   };
 

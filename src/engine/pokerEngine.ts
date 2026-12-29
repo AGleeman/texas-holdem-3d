@@ -53,6 +53,7 @@ export const DEFAULT_ROOM_CONFIG: RoomConfig = {
   allowBotCheating: false,
   durationMinutes: 0,
   autoDeal: false,
+  turnTimeoutSeconds: 0,
 };
 
 let seqCounter = 1;
@@ -101,6 +102,14 @@ export function createRoomState(
       ? Math.max(5, Math.min(720, rawDuration))
       : 0;
   const autoDeal = Boolean(partialConfig?.autoDeal ?? DEFAULT_ROOM_CONFIG.autoDeal);
+  const rawTurnTimeout =
+    partialConfig?.turnTimeoutSeconds !== undefined
+      ? Math.floor(Number(partialConfig.turnTimeoutSeconds))
+      : DEFAULT_ROOM_CONFIG.turnTimeoutSeconds;
+  const turnTimeoutSeconds =
+    Number.isFinite(rawTurnTimeout) && rawTurnTimeout > 0
+      ? Math.max(5, Math.min(300, rawTurnTimeout))
+      : 0;
   const config: RoomConfig = {
     startingChips,
     smallBlind,
@@ -109,6 +118,7 @@ export function createRoomState(
     allowBotCheating: partialConfig?.allowBotCheating ?? DEFAULT_ROOM_CONFIG.allowBotCheating,
     durationMinutes,
     autoDeal,
+    turnTimeoutSeconds,
   };
   const state: RoomState = {
     roomCode,
@@ -145,6 +155,8 @@ export function createRoomState(
     updatedAt: now,
     expiresAt: durationMinutes > 0 ? now + durationMinutes * 60_000 : null,
     autoDealAt: null,
+    turnDeadlineAt: null,
+    turnSeq: 0,
   };
   appendLog(state, `${state.members[hostPlayerId].name} 创建了房间 ${roomCode}`, now);
   return state;
@@ -193,6 +205,7 @@ export function closeExpiredRoom(state: RoomState, now: number = Date.now()): bo
   state.street = 'GAME_OVER';
   state.currentTurnSeatIndex = null;
   state.autoDealAt = null;
+  state.turnDeadlineAt = null;
   state.gameOverReason = '本场限时牌局时间已到，已自动封桌结算！';
   appendLog(state, state.gameOverReason, now);
   return true;
@@ -375,8 +388,15 @@ function vacateSeat(state: RoomState, playerId: string): EngineResult {
   state.seats[seatIdx] = null;
   const member = state.members[playerId];
   if (member) member.seatIndex = null;
-  appendLog(state, `${seat.name} 离开了 ${seatLabel(seatIdx)} 号位`);
+  if (wasActive) {
+    appendLog(state, `${seat.name} 中途退出 ${seatLabel(seatIdx)} 号位，视作弃牌（已投入筹码保留在底池中）`);
+  } else {
+    appendLog(state, `${seat.name} 离开了 ${seatLabel(seatIdx)} 号位`);
+  }
 
+  if (wasTurn) {
+    state.turnSeq += 1;
+  }
   if (wasActive || wasTurn) {
     checkHandCompletionOrAdvance(state, wasTurn ? seatIdx : null);
   }
@@ -541,6 +561,11 @@ export function updateConfig(
     state.config.durationMinutes = val;
     state.expiresAt = val > 0 ? Date.now() + val * 60_000 : null;
   }
+  if (partial.turnTimeoutSeconds !== undefined) {
+    const raw = Math.floor(Number(partial.turnTimeoutSeconds));
+    state.config.turnTimeoutSeconds =
+      Number.isFinite(raw) && raw > 0 ? Math.max(5, Math.min(300, raw)) : 0;
+  }
   state.updatedAt = Date.now();
   return { ok: true };
 }
@@ -638,6 +663,8 @@ function beginNewHand(state: RoomState, rng: () => number): EngineResult {
   state.handNumber += 1;
   state.street = 'PREFLOP';
   state.autoDealAt = null;
+  state.turnDeadlineAt = null;
+  state.turnSeq += 1;
   state.deck = shuffleDeck(createDeck(), rng);
   state.communityCards = [];
   state.riggedCommunityQueue = [];
@@ -861,8 +888,42 @@ export function handleBetAction(
     return { ok: false, error: '未知操作' };
   }
 
+  state.turnSeq += 1;
   checkHandCompletionOrAdvance(state, player.seatIndex);
   return { ok: true };
+}
+
+export function handleTurnTimeout(
+  state: RoomState,
+  playerId: string,
+  isOffline = false
+): EngineResult {
+  if (!isHandInProgress(state)) return { ok: false, error: '当前没有正在进行的手牌' };
+  const player = findPlayerSeat(state, playerId);
+  if (!player) return { ok: false, error: '玩家未入座' };
+  if (state.currentTurnSeatIndex !== player.seatIndex) {
+    return { ok: false, error: '当前未轮到该玩家行动' };
+  }
+  if (player.folded || player.allIn) {
+    return { ok: false, error: '当前无法行动' };
+  }
+  const toCall = Math.max(0, state.currentBet - player.streetBet);
+  const action: BetActionType = toCall === 0 ? 'CHECK' : 'FOLD';
+  const res = handleBetAction(state, playerId, action);
+  if (res.ok) {
+    player.lastActionLabel = isOffline
+      ? toCall === 0
+        ? '离线过牌'
+        : '离线弃牌'
+      : toCall === 0
+      ? '超时过牌'
+      : '超时弃牌';
+    appendLog(
+      state,
+      `${seatLabel(player.seatIndex)} ${player.name} ${isOffline ? '离线超时' : '出牌超时'}，已自动${toCall === 0 ? '过牌' : '弃牌'}`
+    );
+  }
+  return res;
 }
 
 function getActivePlayers(state: RoomState): SeatPlayer[] {
@@ -944,6 +1005,7 @@ function resetStreetFlags(state: RoomState): void {
 
 function advanceStreet(state: RoomState): void {
   resetStreetFlags(state);
+  state.turnSeq += 1;
 
   if (state.street === 'PREFLOP') {
     state.street = 'FLOP';
@@ -1022,17 +1084,20 @@ function processBustDeaths(state: RoomState): void {
   const aliveHumans = humans.filter(canContinue);
   const isTimedOpen =
     state.config.durationMinutes > 0 && state.expiresAt !== null && now < state.expiresAt;
+  const anyDead = occupied.some((p) => p.dead);
 
   if (humans.length > 0 && aliveHumans.length === 0) {
     state.street = 'GAME_OVER';
     state.currentTurnSeatIndex = null;
     state.autoDealAt = null;
+    state.turnDeadlineAt = null;
     state.gameOverReason = '所有筹码与身体部位均已耗尽，游戏结束';
     appendLog(state, state.gameOverReason, now);
-  } else if (alive.length < 2 && !isTimedOpen) {
+  } else if (alive.length < 2 && !isTimedOpen && (anyDead || occupied.length === 0)) {
     state.street = 'GAME_OVER';
     state.currentTurnSeatIndex = null;
     state.autoDealAt = null;
+    state.turnDeadlineAt = null;
     if (alive.length === 1) {
       state.gameOverReason = `${seatLabel(alive[0].seatIndex)} ${alive[0].name} 成为最后幸存者，赢得整场胜利！`;
     } else {
@@ -1047,6 +1112,7 @@ function finalizeHandSettlement(state: RoomState): void {
   state.deadPotContribution = 0;
   state.currentBet = 0;
   state.currentTurnSeatIndex = null;
+  state.turnDeadlineAt = null;
   state.riggedCommunityQueue = [];
   for (const p of getOccupiedSeats(state)) {
     p.streetBet = 0;
@@ -1548,6 +1614,7 @@ export function resetGame(state: RoomState, requesterId: string): EngineResult {
   state.gameOverReason = null;
   state.handNumber = 0;
   state.autoDealAt = null;
+  state.turnDeadlineAt = null;
   if (state.config.durationMinutes > 0) {
     state.expiresAt = Date.now() + state.config.durationMinutes * 60_000;
   }
@@ -1946,5 +2013,6 @@ export function buildClientView(state: RoomState, viewerPlayerId: string): Clien
     updatedAt: state.updatedAt,
     expiresAt: state.expiresAt,
     autoDealAt: state.autoDealAt,
+    turnDeadlineAt: state.turnDeadlineAt,
   };
 }

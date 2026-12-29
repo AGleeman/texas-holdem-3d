@@ -2279,3 +2279,68 @@ html, body, #root {
   color: #111827;
   font-weight: 800;
 }
+
+/* ===== Turn Action Timer & Interrupted Hand Banner ===== */
+.action-bar {
+  position: relative;
+  overflow: visible;
+}
+.turn-progress-track {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  top: -3px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.72);
+  overflow: hidden;
+  pointer-events: none;
+}
+.turn-progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #10b981, #34d399);
+  transition: width 0.25s linear;
+}
+.turn-progress-fill.is-warn {
+  background: linear-gradient(90deg, #f59e0b, #fde047);
+}
+.turn-progress-fill.is-urgent {
+  background: linear-gradient(90deg, #dc2626, #f87171);
+}
+
+.turn-timer-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  background: rgba(16, 185, 129, 0.2);
+  border: 1px solid rgba(52, 211, 153, 0.6);
+  color: #a7f3d0;
+  white-space: nowrap;
+}
+.turn-timer-pill.is-warn {
+  background: rgba(180, 83, 9, 0.35);
+  border-color: rgba(251, 191, 36, 0.8);
+  color: #fef08a;
+}
+.turn-timer-pill.is-urgent {
+  background: rgba(153, 27, 27, 0.55);
+  border-color: rgba(248, 113, 113, 0.9);
+  color: #fecaca;
+}
+
+.interrupted-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  background: rgba(120, 53, 15, 0.45);
+  border: 1px solid rgba(251, 191, 36, 0.6);
+  color: #fef08a;
+  white-space: nowrap;
+}

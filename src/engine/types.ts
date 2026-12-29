@@ -94,6 +94,8 @@ export interface RoomConfig {
   durationMinutes: number;
   /** Auto-start game in WAITING room once >= 2 eligible players are seated */
   autoDeal: boolean;
+  /** 0 = unlimited; otherwise 5..300 seconds per player turn */
+  turnTimeoutSeconds: number;
 }
 
 export interface SeatPlayer {
@@ -219,6 +221,8 @@ export interface RoomState {
   updatedAt: number;
   expiresAt: number | null;
   autoDealAt: number | null;
+  turnDeadlineAt: number | null;
+  turnSeq: number;
 }
 
 export interface ClientSeatView {
@@ -308,6 +312,7 @@ export interface ClientRoomView {
   updatedAt: number;
   expiresAt: number | null;
   autoDealAt: number | null;
+  turnDeadlineAt: number | null;
 }
 
 export interface PartLossEvent {

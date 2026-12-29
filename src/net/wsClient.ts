@@ -19,6 +19,7 @@ export interface PublicRoomSummary {
   durationMinutes?: number;
   expiresAt?: number | null;
   autoDeal?: boolean;
+  turnTimeoutSeconds?: number;
 }
 
 export type ServerMessage =

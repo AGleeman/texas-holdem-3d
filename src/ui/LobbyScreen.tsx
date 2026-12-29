@@ -10,8 +10,20 @@ interface LobbyScreenProps {
   error: string | null;
   onChangePlayerId: (id: string) => void;
   onOpenHistory: () => void;
-  onStartLocal: (name: string, startingChips: number, durationMinutes: number, autoDeal: boolean) => void;
-  onCreateRoom: (name: string, startingChips: number, durationMinutes: number, autoDeal: boolean) => void;
+  onStartLocal: (
+    name: string,
+    startingChips: number,
+    durationMinutes: number,
+    autoDeal: boolean,
+    turnTimeoutSeconds: number
+  ) => void;
+  onCreateRoom: (
+    name: string,
+    startingChips: number,
+    durationMinutes: number,
+    autoDeal: boolean,
+    turnTimeoutSeconds: number
+  ) => void;
   onJoinRoom: (roomCode: string, name: string) => void;
   onRefreshRooms: () => void;
   onOpenRules: () => void;
@@ -23,6 +35,13 @@ const DURATION_PRESETS = [
   { label: '1 小时', value: 60 },
   { label: '2 小时', value: 120 },
   { label: '3 小时', value: 180 },
+  { label: '不限时', value: 0 },
+];
+const TURN_TIMEOUT_PRESETS = [
+  { label: '15 秒', value: 15 },
+  { label: '30 秒', value: 30 },
+  { label: '45 秒', value: 45 },
+  { label: '60 秒', value: 60 },
   { label: '不限时', value: 0 },
 ];
 
@@ -58,6 +77,7 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
   const [chipsText, setChipsText] = useState('1000');
   const [durationMinutes, setDurationMinutes] = useState(60);
   const [autoDeal, setAutoDeal] = useState(true);
+  const [turnTimeoutSeconds, setTurnTimeoutSeconds] = useState(30);
   const [roomCode, setRoomCode] = useState(initialRoomCode);
   const [editingId, setEditingId] = useState(false);
   const [idDraft, setIdDraft] = useState(playerId);
@@ -202,11 +222,29 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
             </label>
           </div>
 
+          <div className="field-label">
+            出牌时间限制（超时自动过牌或弃牌 · 人数不足/无人时不计时）
+            <div className="duration-preset-row">
+              {TURN_TIMEOUT_PRESETS.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  className={`btn btn-xs ${turnTimeoutSeconds === opt.value ? 'btn-gold' : 'btn-ghost'}`}
+                  onClick={() => setTurnTimeoutSeconds(opt.value)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
           <div className="online-panel">
             <button
               className="btn btn-gold btn-lg"
               disabled={!connected}
-              onClick={() => onCreateRoom(validName, safeChips, durationMinutes, autoDeal)}
+              onClick={() =>
+                onCreateRoom(validName, safeChips, durationMinutes, autoDeal, turnTimeoutSeconds)
+              }
             >
               创建多人房间（{durationMinutes > 0 ? `${durationMinutes}分钟 · ` : ''}{safeChips} 筹码）
             </button>
@@ -248,6 +286,7 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                         <div className="room-item-meta">
                           {r.playerCount}/{r.maxSeats} 人 · 盲注 {r.blinds} · {r.street === 'WAITING' ? '等待中' : `第 ${r.handNumber} 手`}
                           {r.autoDeal && ' · 自动发牌'}
+                          {(r.turnTimeoutSeconds ?? 0) > 0 && ` · 限 ${r.turnTimeoutSeconds}秒`}
                           {formatRoomRemaining(r.expiresAt) && ` · ${formatRoomRemaining(r.expiresAt)}`}
                         </div>
                       </div>
@@ -267,7 +306,9 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
 
           <button
             className="btn btn-secondary"
-            onClick={() => onStartLocal(validName, safeChips, durationMinutes, autoDeal)}
+            onClick={() =>
+              onStartLocal(validName, safeChips, durationMinutes, autoDeal, turnTimeoutSeconds)
+            }
           >
             单人本地练习（免服务器 · 可加 AI）
           </button>

@@ -16,7 +16,8 @@ export const RulesModal: React.FC<RulesModalProps> = ({ onClose }) => {
           <section>
             <h3>一、开房与基础操作</h3>
             <ul>
-              <li>开房时可自定义<strong>初始筹码</strong>、<strong>大厅持续时间</strong>（如 1 小时，到点自动封桌）以及<strong>人齐自动发牌</strong>；每手牌摊牌后荷官会停顿约 5 秒自动发下一手。</li>
+              <li>开房时可自定义<strong>初始筹码</strong>、<strong>大厅持续时间</strong>（如 1 小时，到点自动封桌）、<strong>人齐自动发牌</strong>以及<strong>出牌限时</strong>（超时自动过牌或弃牌；人数不足或无人时不计时）；每手牌摊牌后荷官会停顿约 5 秒自动发下一手。</li>
+              <li><strong>中途退出处理：</strong>牌局进行中有玩家退出会视作该玩家弃牌，已投入底池的筹码继续保留；若场上仍有多名未弃牌玩家则继续对局，若只剩 1 名未弃牌玩家则由其直接赢得底池并回到等待入座状态。</li>
               <li>鼠标左右拖动、手机滑屏或按 <strong>A / D</strong> 转头观察其他玩家与墙上趣味海报；按 <strong>Tab</strong> 打开计分榜查看水上/水下与各玩家缺失部位。</li>
               <li><strong>席位烙印与离场契约：</strong>推门确认后魔鬼会打上座位号烙印并锁定原位，入座后不可离座或换位；若未盈利（非水上）就退出牌局，离场时会被魔鬼收走灵魂。</li>
             </ul>

@@ -8,7 +8,9 @@ import {
   countDealEligiblePlayers,
   createRoomState,
   exchangeBodyPartForChips,
+  getOccupiedSeats,
   handleBetAction,
+  handleTurnTimeout,
   hasHumanAwaitingWashCut,
   isRoomExpired,
   kickPlayer,
@@ -41,6 +43,8 @@ export class LocalGameClient implements GameTransport {
   private state: RoomState | null = null;
   private playerId = 'local-player';
   private botTimer: number | null = null;
+  private turnTimeoutTimer: number | null = null;
+  private turnTimerKey: string | null = null;
   private autoDealTimer: number | null = null;
   private autoDealMode: 'WAITING' | 'SHOWDOWN' | null = null;
   private expiryTimer: number | null = null;
@@ -114,10 +118,81 @@ export class LocalGameClient implements GameTransport {
     }
   }
 
+  private clearTurnTimeout(): void {
+    if (this.turnTimeoutTimer !== null) {
+      window.clearTimeout(this.turnTimeoutTimer);
+      this.turnTimeoutTimer = null;
+    }
+    this.turnTimerKey = null;
+  }
+
   private clearAllTimers(): void {
     this.clearBotTimer();
+    this.clearTurnTimeout();
     this.clearAutoDeal();
     this.clearExpiryTimer();
+  }
+
+  private scheduleTurnTimeoutIfNeeded(): void {
+    const state = this.state;
+    if (!state) return;
+    const turnSeat = state.currentTurnSeatIndex;
+    const occupiedCount = getOccupiedSeats(state).length;
+    if (
+      !this.isHandActive(state) ||
+      turnSeat === null ||
+      occupiedCount < 2 ||
+      state.config.turnTimeoutSeconds <= 0
+    ) {
+      this.clearTurnTimeout();
+      if (state.turnDeadlineAt !== null) {
+        state.turnDeadlineAt = null;
+        this.emitState();
+      }
+      return;
+    }
+    const player = state.seats[turnSeat];
+    if (!player || player.isBot) {
+      this.clearTurnTimeout();
+      if (state.turnDeadlineAt !== null) {
+        state.turnDeadlineAt = null;
+        this.emitState();
+      }
+      return;
+    }
+    const expectedHand = state.handNumber;
+    const expectedSeq = state.turnSeq;
+    const key = `${expectedHand}:${expectedSeq}:${turnSeat}:${state.config.turnTimeoutSeconds}`;
+    if (this.turnTimerKey === key && this.turnTimeoutTimer !== null) return;
+
+    this.clearTurnTimeout();
+    this.turnTimerKey = key;
+    const delayMs = state.config.turnTimeoutSeconds * 1000;
+    state.turnDeadlineAt = Date.now() + delayMs;
+    this.emitState();
+
+    this.turnTimeoutTimer = window.setTimeout(() => {
+      this.turnTimeoutTimer = null;
+      this.turnTimerKey = null;
+      const st = this.state;
+      if (!st || !this.isHandActive(st)) return;
+      if (st.handNumber !== expectedHand || st.turnSeq !== expectedSeq || st.currentTurnSeatIndex !== turnSeat) {
+        this.scheduleTurnTimeoutIfNeeded();
+        return;
+      }
+      if (getOccupiedSeats(st).length < 2) {
+        st.turnDeadlineAt = null;
+        this.emitState();
+        return;
+      }
+      const p = st.seats[turnSeat];
+      if (!p || p.isBot) return;
+      handleTurnTimeout(st, p.playerId, false);
+      this.emitState();
+      this.scheduleBotTurnIfNeeded();
+      this.scheduleTurnTimeoutIfNeeded();
+      this.scheduleAutoDealIfNeeded();
+    }, delayMs);
   }
 
   private scheduleRoomExpiry(): void {
@@ -187,6 +262,7 @@ export class LocalGameClient implements GameTransport {
         startGame(st, st.hostPlayerId, Math.random, true);
         this.emitState();
         this.scheduleBotTurnIfNeeded();
+        this.scheduleTurnTimeoutIfNeeded();
         this.scheduleAutoDealIfNeeded();
       }, this.autoDealWaitMs);
       return;
@@ -211,6 +287,7 @@ export class LocalGameClient implements GameTransport {
             startNextHand(st, null);
             this.emitState();
             this.scheduleBotTurnIfNeeded();
+            this.scheduleTurnTimeoutIfNeeded();
             this.scheduleAutoDealIfNeeded();
           } else {
             this.scheduleAutoDealIfNeeded();
@@ -220,14 +297,15 @@ export class LocalGameClient implements GameTransport {
       }
 
       this.clearAutoDeal();
-      const isTimedUnexpired =
-        state.config.durationMinutes > 0 && state.expiresAt !== null && Date.now() < state.expiresAt;
-      if (isTimedUnexpired && !hasHumanAwaitingWashCut(state)) {
+      this.clearTurnTimeout();
+      if (!hasHumanAwaitingWashCut(state)) {
         state.street = 'WAITING';
         state.autoDealAt = null;
+        state.turnDeadlineAt = null;
         this.emitState();
-      } else if (state.autoDealAt !== null) {
+      } else if (state.autoDealAt !== null || state.turnDeadlineAt !== null) {
         state.autoDealAt = null;
+        state.turnDeadlineAt = null;
         this.emitState();
       }
     }
@@ -291,6 +369,7 @@ export class LocalGameClient implements GameTransport {
       }
       this.emitState();
       this.scheduleBotTurnIfNeeded();
+      this.scheduleTurnTimeoutIfNeeded();
       this.scheduleAutoDealIfNeeded();
     }, delay);
   }
@@ -349,7 +428,10 @@ export class LocalGameClient implements GameTransport {
         break;
       case 'UPDATE_CONFIG':
         res = updateConfig(st, pid, (payload.config || {}) as Partial<RoomConfig>);
-        if (res.ok) this.scheduleRoomExpiry();
+        if (res.ok) {
+          this.scheduleRoomExpiry();
+          this.scheduleTurnTimeoutIfNeeded();
+        }
         break;
       case 'REBUY':
         res = rebuyChips(st, pid);
@@ -417,6 +499,7 @@ export class LocalGameClient implements GameTransport {
     this.emitEffects(res.effects);
     this.emitState();
     this.scheduleBotTurnIfNeeded();
+    this.scheduleTurnTimeoutIfNeeded();
     this.scheduleAutoDealIfNeeded();
   }
 }

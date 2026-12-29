@@ -95,6 +95,9 @@ export const PlayerStatusStrip: React.FC<PlayerStatusStripProps> = ({
           底池 <strong className="gold-text">{view.pot}</strong>
         </div>
         <div className="hud-chip">{STREET_LABEL[view.street] || view.street}</div>
+        {view.config.turnTimeoutSeconds > 0 && (
+          <div className="hud-chip hide-xs">限 {view.config.turnTimeoutSeconds}s</div>
+        )}
         {remainingMs !== null && (
           <div className={`hud-chip ${timerClass}`}>
             {remainingMs > 0 ? `剩余 ${formatCountdown(remainingMs)}` : '时间已到'}

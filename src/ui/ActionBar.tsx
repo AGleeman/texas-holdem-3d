@@ -50,6 +50,7 @@ export const ActionBar: React.FC<ActionBarProps> = ({
   const [showHostSettings, setShowHostSettings] = useState(false);
   const [showForceStartModal, setShowForceStartModal] = useState(false);
   const [dealNow, setDealNow] = useState(() => Date.now());
+  const [turnNow, setTurnNow] = useState(() => Date.now());
 
   useEffect(() => {
     if (view.autoDealAt === null) return;
@@ -58,8 +59,24 @@ export const ActionBar: React.FC<ActionBarProps> = ({
     return () => window.clearInterval(id);
   }, [view.autoDealAt]);
 
+  useEffect(() => {
+    if (view.turnDeadlineAt === null) return;
+    setTurnNow(Date.now());
+    const id = window.setInterval(() => setTurnNow(Date.now()), 250);
+    return () => window.clearInterval(id);
+  }, [view.turnDeadlineAt]);
+
   const autoDealSec =
     view.autoDealAt !== null ? Math.max(1, Math.ceil((view.autoDealAt - dealNow) / 1000)) : null;
+  const turnSecLeft =
+    view.turnDeadlineAt !== null ? Math.max(0, Math.ceil((view.turnDeadlineAt - turnNow) / 1000)) : null;
+  const turnTotalSec = Math.max(1, view.config.turnTimeoutSeconds || 30);
+  const turnPct =
+    view.turnDeadlineAt !== null
+      ? Math.max(0, Math.min(100, ((view.turnDeadlineAt - turnNow) / (turnTotalSec * 1000)) * 100))
+      : 0;
+  const turnUrgencyClass =
+    turnSecLeft === null ? '' : turnSecLeft <= 5 ? 'is-urgent' : turnSecLeft <= 10 ? 'is-warn' : '';
 
   const toCall = selfSeat ? Math.max(0, view.currentBet - selfSeat.streetBet) : 0;
   const minRaiseTo = view.currentBet + view.minRaise;
@@ -237,11 +254,15 @@ export const ActionBar: React.FC<ActionBarProps> = ({
             <span className="chips-pill">筹码 <strong className="gold-text">{selfSeat.chips}</strong></span>
             <span className={`mobile-turn-badge ${isMyTurn ? 'is-my-turn' : ''}`}>
               {isMyTurn
-                ? '轮到你行动'
+                ? turnSecLeft !== null
+                  ? `轮到你 · ${turnSecLeft}s`
+                  : '轮到你行动'
                 : selfSeat.folded
                 ? '本手已弃牌'
                 : selfSeat.allIn
                 ? '已全下'
+                : turnSecLeft !== null
+                ? `等待 #${(view.currentTurnSeatIndex ?? 0) + 1} · ${turnSecLeft}s`
                 : `等待 #${(view.currentTurnSeatIndex ?? 0) + 1} 号`}
             </span>
           </div>
@@ -249,8 +270,27 @@ export const ActionBar: React.FC<ActionBarProps> = ({
       )}
 
       <div className="action-bar">
+        {isHandActive && isMyTurn && turnSecLeft !== null && (
+          <div className="turn-progress-track" aria-hidden="true">
+            <div
+              className={`turn-progress-fill ${turnUrgencyClass}`}
+              style={{ width: `${turnPct}%` }}
+            />
+          </div>
+        )}
         {isWaiting ? (
           <div className="dock-row">
+            {view.handNumber > 0 &&
+              view.lastShowdown &&
+              view.lastShowdown.reason === 'LAST_STANDING' &&
+              seatedPlayers.length < 2 &&
+              view.lastShowdown.winners[0] && (
+                <span className="interrupted-pill">
+                  上局已中断：#{view.lastShowdown.winners[0].seatIndex + 1}{' '}
+                  {view.lastShowdown.winners[0].name} 赢得底池{' '}
+                  {view.lastShowdown.winners[0].amount} · 等待玩家入座
+                </span>
+              )}
             {autoDealSec !== null && (
               <span className="autodeal-pill">
                 人齐！荷官 {autoDealSec} 秒后自动发牌…
@@ -392,6 +432,11 @@ export const ActionBar: React.FC<ActionBarProps> = ({
             <div className="dock-center-group">
               {isMyTurn ? (
                 <>
+                  {turnSecLeft !== null && (
+                    <span className={`turn-timer-pill ${turnUrgencyClass}`}>
+                      出牌 {turnSecLeft}s
+                    </span>
+                  )}
                   <button className="btn btn-ghost" onClick={() => onBetAction('FOLD')}>
                     弃牌
                   </button>
@@ -452,7 +497,7 @@ export const ActionBar: React.FC<ActionBarProps> = ({
                     ? '已弃牌，可拖动观察'
                     : selfSeat.allIn
                     ? '已全下，等待摊牌'
-                    : `等待 #${(view.currentTurnSeatIndex ?? 0) + 1} 号行动`}
+                    : `等待 #${(view.currentTurnSeatIndex ?? 0) + 1} 号行动${turnSecLeft !== null ? `（${turnSecLeft}s）` : ''}`}
                 </span>
               ) : (
                 <span className="hint-text">观战中</span>
@@ -555,6 +600,18 @@ export const ActionBar: React.FC<ActionBarProps> = ({
                 onChange={(e) => onUpdateConfig({ autoDeal: e.target.checked })}
               />
               人齐荷官自动发牌
+            </label>
+            <label>
+              出牌限时
+              <select
+                value={String(view.config.turnTimeoutSeconds)}
+                onChange={(e) => onUpdateConfig({ turnTimeoutSeconds: Number(e.target.value) })}
+              >
+                <option value="0">不限时</option>
+                {[15, 20, 30, 45, 60, 90].map((v) => (
+                  <option key={v} value={String(v)}>{v} 秒</option>
+                ))}
+              </select>
             </label>
           </div>
         )}

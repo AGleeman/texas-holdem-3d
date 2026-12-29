@@ -492,4 +492,99 @@ describe('WebSocket authoritative poker server', () => {
       await c2.close();
     }
   });
+
+  it('enforces configurable turn timeout only when >=2 players active, auto-acts on expiry, and handles mid-hand exits cleanly', async () => {
+    srv = createPokerServer({
+      port: 0,
+      host: '127.0.0.1',
+      botDelayMinMs: 20,
+      botDelayMaxMs: 40,
+      humanTurnTimeoutMs: 120,
+      autoNextHandMs: 6000,
+      statsFilePath: null,
+    });
+    const addr = await srv.listen();
+    const port = typeof addr === 'object' && addr ? addr.port : 3001;
+
+    const c1 = await openClient(port);
+    const c2 = await openClient(port);
+    const c3 = await openClient(port);
+
+    try {
+      const id1P = c1.waitFor((m) => m.type === 'IDENTITY', 'c1 ID');
+      c1.send({
+        type: 'CREATE_ROOM',
+        name: 'TimerHost',
+        config: { startingChips: 1000, turnTimeoutSeconds: 30 },
+      });
+      const { roomCode } = await id1P;
+
+      // Single player seated -> NO turn timeout running
+      c1.send({ type: 'SIT_DOWN', seatIndex: 0 });
+      const solo = await c1.waitFor(
+        (m) => m.type === 'ROOM_STATE' && Boolean(m.view.seats[0]),
+        'c1 seated solo'
+      );
+      expect(solo.view.turnDeadlineAt).toBeNull();
+
+      // Join c2 and c3 -> start 3-player game
+      const id2P = c2.waitFor((m) => m.type === 'IDENTITY', 'c2 ID');
+      c2.send({ type: 'JOIN_ROOM', roomCode, name: 'P2' });
+      await id2P;
+      const id3P = c3.waitFor((m) => m.type === 'IDENTITY', 'c3 ID');
+      c3.send({ type: 'JOIN_ROOM', roomCode, name: 'P3' });
+      await id3P;
+
+      c2.send({ type: 'SIT_DOWN', seatIndex: 1 });
+      c3.send({ type: 'SIT_DOWN', seatIndex: 2 });
+      await c1.waitFor(
+        (m) => m.type === 'ROOM_STATE' && Boolean(m.view.seats[0] && m.view.seats[1] && m.view.seats[2]),
+        'all 3 seated'
+      );
+
+      c1.send({ type: 'START_GAME', force: true });
+      const pre = await c1.waitFor(
+        (m) => m.type === 'ROOM_STATE' && m.view.street === 'PREFLOP' && m.view.turnDeadlineAt !== null,
+        'PREFLOP with active turnDeadlineAt',
+        3000
+      );
+      const timedOutSeat = pre.view.currentTurnSeatIndex;
+
+      // Do nothing -> server auto-folds/checks after humanTurnTimeoutMs (120ms)
+      await c1.waitFor(
+        (m) =>
+          m.type === 'ROOM_STATE' &&
+          m.view.street === 'PREFLOP' &&
+          m.view.currentTurnSeatIndex !== timedOutSeat,
+        'turn advanced by server timeout',
+        3000
+      );
+
+      // Have remaining player exit one by one until only 1 non-folded player remains -> room returns to WAITING with no turn timer
+      c2.send({ type: 'LEAVE_ROOM' });
+      await c1.waitFor(
+        (m) => m.type === 'ROOM_STATE' && m.view.seats[1] === null,
+        'c2 left mid-hand',
+        3000
+      );
+      c3.send({ type: 'LEAVE_ROOM' });
+      const backToWait = await c1.waitFor(
+        (m) =>
+          m.type === 'ROOM_STATE' &&
+          m.view.handNumber === 1 &&
+          m.view.seats[1] === null &&
+          m.view.seats[2] === null &&
+          m.view.street === 'WAITING',
+        'lone survivor wins pot and returns to WAITING',
+        3000
+      );
+      expect(backToWait.view.turnDeadlineAt).toBeNull();
+      expect(backToWait.view.lastShowdown?.reason).toBe('LAST_STANDING');
+      expect(backToWait.view.seats[0].chips).toBeGreaterThan(0);
+    } finally {
+      await c1.close();
+      await c2.close();
+      await c3.close();
+    }
+  });
 });

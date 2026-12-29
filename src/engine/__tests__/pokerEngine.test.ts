@@ -25,6 +25,7 @@ import {
   createRoomState,
   exchangeBodyPartForChips,
   handleBetAction,
+  handleTurnTimeout,
   joinRoom,
   kickPlayer,
   leaveRoom,
@@ -596,5 +597,66 @@ describe('pokerEngine lifecycle, dealing-only bribe, objection, and beheading', 
 
     expect(st.street).toBe('PREFLOP');
     expect(st.seats[0]!.unpunishedCheatCount).toBe(3);
+  });
+
+  it('auto-checks or auto-folds on turn timeout depending on toCall', () => {
+    const st = createRoomState('TOUT', 'p1', 'Host', { turnTimeoutSeconds: 30 });
+    joinRoom(st, 'p2', 'Guest');
+    sitDown(st, 'p1', 0);
+    sitDown(st, 'p2', 1);
+    toggleReady(st, 'p1', true);
+    toggleReady(st, 'p2', true);
+    expect(startGame(st, 'p1', () => 0.3).ok).toBe(true);
+
+    // Preflop SB faces toCall > 0 -> timeout auto-FOLDS and hands pot to BB
+    const sbSeat = st.seats[st.currentTurnSeatIndex!]!;
+    expect(st.currentBet - sbSeat.streetBet).toBeGreaterThan(0);
+    expect(handleTurnTimeout(st, sbSeat.playerId, false).ok).toBe(true);
+    expect(sbSeat.folded).toBe(true);
+    expect(sbSeat.lastActionLabel).toBe('超时弃牌');
+    expect(st.street).toBe('SHOWDOWN');
+
+    // Start hand #2, CALL -> BB faces toCall === 0 -> timeout auto-CHECKS to FLOP
+    expect(startNextHand(st, 'p1', () => 0.4).ok).toBe(true);
+    const first = st.seats[st.currentTurnSeatIndex!]!;
+    expect(handleBetAction(st, first.playerId, 'CALL').ok).toBe(true);
+    const bbSeat = st.seats[st.currentTurnSeatIndex!]!;
+    expect(st.currentBet - bbSeat.streetBet).toBe(0);
+    expect(handleTurnTimeout(st, bbSeat.playerId, false).ok).toBe(true);
+    expect(bbSeat.folded).toBe(false);
+    expect(st.street).toBe('FLOP');
+  });
+
+  it('treats mid-hand exit as fold, keeps dead pot money, continues with >=2, awards pot to lone survivor without GAME_OVER', () => {
+    // 3-player untimed room
+    const st = createRoomState('EXIT', 'p1', 'P1');
+    joinRoom(st, 'p2', 'P2');
+    joinRoom(st, 'p3', 'P3');
+    sitDown(st, 'p1', 0);
+    sitDown(st, 'p2', 1);
+    sitDown(st, 'p3', 2);
+    expect(startGame(st, 'p1', () => 0.5, true).ok).toBe(true);
+    const potBeforeExit = st.pot;
+    const p1ChipsBefore = st.seats[0]!.chips;
+    const p2Seat = st.seats[1]!;
+    const p2Contrib = p2Seat.totalContribution;
+
+    // p2 leaves mid-hand -> treated as fold, chips stay in pot, p1 & p3 keep playing
+    expect(leaveRoom(st, 'p2').ok).toBe(true);
+    expect(st.seats[1]).toBeNull();
+    expect(st.pot).toBe(potBeforeExit);
+    expect(st.deadPotContribution).toBe(p2Contrib);
+    expect(st.street).toBe('PREFLOP');
+
+    // Now p3 also leaves mid-hand -> only p1 remains non-folded, wins full pot, NOT GAME_OVER
+    expect(leaveRoom(st, 'p3').ok).toBe(true);
+    expect(st.seats[2]).toBeNull();
+    expect(st.street).toBe('SHOWDOWN');
+    expect(st.lastShowdown?.reason).toBe('LAST_STANDING');
+    expect(st.lastShowdown?.winners).toHaveLength(1);
+    expect(st.lastShowdown?.winners[0].seatIndex).toBe(0);
+    expect(st.lastShowdown?.winners[0].amount).toBe(potBeforeExit);
+    expect(st.seats[0]!.chips).toBe(p1ChipsBefore + potBeforeExit);
+    expect(st.pot).toBe(0);
   });
 });
