@@ -1376,8 +1376,6 @@ export function isPlayerCheatStabilized(player: SeatPlayer, now: number = Date.n
 }
 
 function finalizeHandSettlement(state: RoomState): void {
-  const now = Date.now();
-  const winnerSeats = new Set((state.lastShowdown?.winners ?? []).map((w) => w.seatIndex));
   state.pot = 0;
   state.deadPotContribution = 0;
   state.currentBet = 0;
@@ -1385,7 +1383,6 @@ function finalizeHandSettlement(state: RoomState): void {
   state.turnDeadlineAt = null;
   state.riggedCommunityQueue = [];
   for (const p of getOccupiedSeats(state)) {
-    const contributed = p.totalContribution > 0;
     p.streetBet = 0;
     p.actedThisStreet = false;
     p.cheatedThisStreet = false;
@@ -1394,24 +1391,6 @@ function finalizeHandSettlement(state: RoomState): void {
     p.bribeOffer = null;
     p.bribeSpecifyPending = false;
     p.peekInfo = null;
-    // Losing human players receive a complimentary spirit ("可能会为这场牌局加一点好运")
-    if (!p.isBot && !p.dead && contributed && !winnerSeats.has(p.seatIndex) && !p.tableDrink) {
-      const spirit = pickRandomSpirit();
-      p.tableDrink = {
-        drinkId: spirit.id,
-        name: spirit.name,
-        category: 'spirit',
-        colorHex: spirit.colorHex,
-        effectHint: spirit.effectHint,
-        orderedAt: now,
-        readyAt: now,
-      };
-      appendLog(
-        state,
-        `荷官赠予 ${seatLabel(p.seatIndex)} ${p.name} 一杯「${spirit.name}」（${spirit.effectHint}）`,
-        now
-      );
-    }
   }
   processBustDeaths(state);
 }

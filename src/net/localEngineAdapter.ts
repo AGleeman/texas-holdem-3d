@@ -25,6 +25,7 @@ import {
   resetGame,
   resolveCheatBribe,
   resolveCheatSwap,
+  serveFreeSpirit,
   sitDown,
   specifyBribeDeal,
   standUp,
@@ -41,6 +42,27 @@ import type { BetActionType, BodyPartKey, BribeRewardType, EngineSideEffects, Pr
 import type { GameTransport, ServerMessage } from './wsClient.js';
 
 const LOCAL_CARRYOVER_KEY = 'holdem_local_carryover_chips';
+const LOCAL_PENDING_SPIRIT_KEY = 'holdem_local_pending_spirit';
+
+function loadLocalPendingSpirit(): boolean {
+  try {
+    return localStorage.getItem(LOCAL_PENDING_SPIRIT_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function saveLocalPendingSpirit(pending: boolean): void {
+  try {
+    if (pending) {
+      localStorage.setItem(LOCAL_PENDING_SPIRIT_KEY, '1');
+    } else {
+      localStorage.removeItem(LOCAL_PENDING_SPIRIT_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function loadLocalCarryover(): number {
   try {
@@ -122,6 +144,10 @@ export class LocalGameClient implements GameTransport {
     const bank = computeCarryoverBank(seat, this.state.config.maxCarryoverRatio);
     const prev = loadLocalCarryover();
     saveLocalCarryover(cap > 0 ? Math.min(cap, prev + bank) : prev);
+    const netProfit = seat.chips - (seat.initialChips + seat.exchangedChips);
+    if (netProfit < 0) {
+      saveLocalPendingSpirit(true);
+    }
   }
 
   private emit(msg: ServerMessage): void {
@@ -437,7 +463,14 @@ export class LocalGameClient implements GameTransport {
       if (bonus > 0) saveLocalCarryover(avail - bonus);
       const randomSeat = Math.floor(Math.random() * 10);
       sitDown(this.state, this.playerId, randomSeat, bonus);
+      let spiritEffects: EngineSideEffects | undefined;
+      if (loadLocalPendingSpirit()) {
+        saveLocalPendingSpirit(false);
+        const spiritRes = serveFreeSpirit(this.state, this.playerId);
+        if (spiritRes.ok) spiritEffects = spiritRes.effects;
+      }
       this.emit({ type: 'IDENTITY', playerId: this.playerId, roomCode: 'LOCAL' });
+      this.emitEffects(spiritEffects);
       this.emitState();
       this.scheduleRoomExpiry();
       this.scheduleAutoDealIfNeeded();

@@ -766,15 +766,14 @@ describe('pokerEngine lifecycle, dealing-only bribe, objection, and beheading', 
     expect(st.seats[1]!.drunkEffect?.stabilizeCheat).toBe(false);
     expect(st.seats[1]!.drunkEffect!.endsAt - st.seats[1]!.drunkEffect!.startedAt).toBe(SPIRIT_DURATION_MS);
 
-    // After showdown, losing human automatically receives a free spirit
+    // Losing an individual hand mid-game must NOT grant a free spirit (only losing session exit does)
     st.seats[1]!.drunkEffect = null;
     st.seats[1]!.tableDrink = null;
     expect(startGame(st, 'p1', () => 0.3, true).ok).toBe(true);
     const folder = st.seats[st.currentTurnSeatIndex!]!;
     expect(handleBetAction(st, folder.playerId, 'FOLD').ok).toBe(true);
     expect(st.street).toBe('SHOWDOWN');
-    expect(folder.tableDrink?.category).toBe('spirit');
-    expect(folder.tableDrink?.effectHint).toBe('可能会为这场牌局加一点好运');
+    expect(folder.tableDrink).toBeNull();
   });
 
   it('supports all 5 prop interactions (chips vs free inventory) and persists stickman body/hat colors', () => {

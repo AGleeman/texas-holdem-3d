@@ -45,7 +45,7 @@ export const RulesModal: React.FC<RulesModalProps> = ({ onClose }) => {
             <h3>四、道具互动、酒水与眩晕</h3>
             <ul>
               <li><strong>赢家商店与局内互动：</strong>大厅「赢家商店」可用盈利所得的<strong>赢家币</strong>购买道具（赢家币按 1000 筹码基准折算，防高额局刷币）；牌桌内点「互动 / 点酒」也可直接用<strong>筹码</strong>购买（物价随本局开局筹码同比例浮动）——<strong>鲜花</strong>（开心雀跃+花瓣）、<strong>请喝咖啡</strong>（英式优雅端杯姿势）、<strong>泼咖啡</strong>（咖啡渍溅满身变脏）、<strong>臭鸡蛋</strong>（蛋清蛋黄糊身上）、<strong>拖鞋</strong>（砸到头顶挠头）。</li>
-              <li><strong>输家免费烈酒：</strong>输钱或单手输光后，荷官／服务生会送上一杯烈酒（伏特加、金酒、威士忌、真露等），提示「可能会为这场牌局加一点好运」，实际喝下后只会<strong>逐渐眩晕约 3 分钟</strong>（无运气加成，2D 卡牌与操作按钮始终清晰可读）。</li>
+              <li><strong>输家免费烈酒：</strong>输钱离场后，下次入座时由服务生免费送上一杯烈酒（伏特加、金酒、威士忌、真露等），提示「可能会为这场牌局加一点好运」，实际喝下后只会<strong>逐渐眩晕约 3 分钟</strong>（无运气加成，2D 卡牌与操作按钮始终清晰可读）。</li>
               <li><strong>鸡尾酒（筹码点单）：</strong>在「酒吧点酒」点马提尼、莫吉托等鸡尾酒后，<strong>服务生会端酒送到桌边</strong>；饮下后轻微眩晕 <strong>1 分钟</strong>，但期间<strong>出千 QTE 显著稳定</strong>（抖动晃动大幅减轻、贿赂绿区变宽）。</li>
             </ul>
           </section>
