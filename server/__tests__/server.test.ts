@@ -1174,4 +1174,58 @@ describe('WebSocket authoritative poker server', () => {
       await c2.close();
     }
   });
+
+  it('keeps original seat and active hand across brief disconnect/reconnect in permanent MAIN room', async () => {
+    srv = createPokerServer({
+      port: 0,
+      host: '127.0.0.1',
+      botDelayMinMs: 400,
+      botDelayMaxMs: 600,
+      disconnectGraceMs: 2000,
+      autoDealWaitMs: 60,
+      statsFilePath: null,
+      seedDefaultRoom: true,
+    });
+    const addr = await srv.listen();
+    const port = typeof addr === 'object' && addr ? addr.port : 3001;
+
+    const c1 = await openClient(port);
+    let c1b: Awaited<ReturnType<typeof openClient>> | null = null;
+    try {
+      const id1P = c1.waitFor((m) => m.type === 'IDENTITY', 'c1 ID');
+      c1.send({ type: 'JOIN_ROOM', roomCode: 'MAIN', name: 'Reconnecter', playerToken: 'TX-RECON9' });
+      await id1P;
+
+      c1.send({ type: 'SIT_DOWN', seatIndex: 4 });
+      c1.send({ type: 'ADD_BOT', seatIndex: 1 });
+      const started = await c1.waitFor(
+        (m) => m.type === 'ROOM_STATE' && m.view.roomCode === 'MAIN' && m.view.street === 'PREFLOP',
+        'MAIN started mid-hand',
+        3000
+      );
+      const originalCards = started.view.seats[4].holeCards;
+      expect(originalCards).toHaveLength(2);
+
+      // Brief disconnect (page refresh / mobile sleep) — must NOT reset MAIN to WAITING
+      await c1.close();
+      c1b = await openClient(port);
+      const id1bP = c1b.waitFor((m) => m.type === 'IDENTITY', 'c1b ID');
+      c1b.send({ type: 'JOIN_ROOM', roomCode: 'MAIN', name: 'Reconnecter', playerToken: 'TX-RECON9' });
+      await id1bP;
+      const restored = await c1b.waitFor(
+        (m) =>
+          m.type === 'ROOM_STATE' &&
+          m.view.roomCode === 'MAIN' &&
+          m.view.seats[4]?.isSelf === true,
+        'restored straight into seat #5',
+        3000
+      );
+      expect(restored.view.street).toBe('PREFLOP');
+      expect(restored.view.seats[4].seatIndex).toBe(4);
+      expect(restored.view.seats[4].holeCards).toEqual(originalCards);
+    } finally {
+      await c1.close();
+      if (c1b) await c1b.close();
+    }
+  });
 });

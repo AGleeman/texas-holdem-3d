@@ -93,6 +93,7 @@ interface SavedRoomRef {
   roomCode: string;
   name: string;
   savedAt: number;
+  seatIndex?: number | null;
 }
 
 function loadSavedRoom(): SavedRoomRef | null {
@@ -106,18 +107,37 @@ function loadSavedRoom(): SavedRoomRef | null {
       try { sessionStorage.removeItem(ACTIVE_ROOM_KEY); } catch {}
       return null;
     }
+    const rawSeat = parsed.seatIndex;
+    const seatIndex =
+      typeof rawSeat === 'number' && Number.isInteger(rawSeat) && rawSeat >= 0 && rawSeat < 10
+        ? rawSeat
+        : null;
     return {
       roomCode: String(parsed.roomCode).toUpperCase(),
       name: String(parsed.name || loadSavedName() || '玩家'),
       savedAt: parsed.savedAt,
+      seatIndex,
     };
   } catch {
     return null;
   }
 }
 
-function saveActiveRoom(roomCode: string, name: string): void {
-  const serialized = JSON.stringify({ roomCode: roomCode.toUpperCase(), name, savedAt: Date.now() });
+function saveActiveRoom(roomCode: string, name: string, seatIndex?: number | null): void {
+  const code = roomCode.toUpperCase();
+  const prev = loadSavedRoom();
+  const nextSeat =
+    seatIndex !== undefined
+      ? seatIndex
+      : prev && prev.roomCode === code
+      ? prev.seatIndex ?? null
+      : null;
+  const serialized = JSON.stringify({
+    roomCode: code,
+    name,
+    savedAt: Date.now(),
+    seatIndex: nextSeat,
+  });
   try {
     localStorage.setItem(ACTIVE_ROOM_KEY, serialized);
   } catch {
@@ -128,6 +148,24 @@ function saveActiveRoom(roomCode: string, name: string): void {
   } catch {
     // ignore storage errors
   }
+}
+
+export function saveActiveRoomSeat(roomCode: string, seatIndex: number): void {
+  if (!Number.isInteger(seatIndex) || seatIndex < 0 || seatIndex >= 10) return;
+  const code = String(roomCode || '').trim().toUpperCase();
+  if (!code || code === 'LOCAL') return;
+  const prev = loadSavedRoom();
+  if (prev && prev.roomCode === code && prev.seatIndex === seatIndex) return;
+  const name = (prev && prev.roomCode === code ? prev.name : '') || loadSavedName() || '玩家';
+  saveActiveRoom(code, name, seatIndex);
+}
+
+export function loadSavedRoomSeat(roomCode: string): number | null {
+  const code = String(roomCode || '').trim().toUpperCase();
+  if (!code) return null;
+  const saved = loadSavedRoom();
+  if (!saved || saved.roomCode !== code) return null;
+  return saved.seatIndex ?? null;
 }
 
 function clearSavedRoom(): void {

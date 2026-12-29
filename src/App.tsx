@@ -15,6 +15,8 @@ import {
   GameWsClient,
   getOrCreatePlayerToken,
   loadSavedName,
+  loadSavedRoomSeat,
+  saveActiveRoomSeat,
   saveName,
   setPlayerToken,
   type GameTransport,
@@ -113,10 +115,10 @@ export function App() {
   const [showBribeModal, setShowBribeModal] = useState(false);
   const [showObjectionModal, setShowObjectionModal] = useState(false);
   const [penaltyEvent, setPenaltyEvent] = useState<ObjectionResultEvent | null>(null);
-  const [autoSeatPending, setAutoSeatPending] = useState(false);
   const [devilExitData, setDevilExitData] = useState<DevilExitData | null>(null);
   const [drunkNow, setDrunkNow] = useState(() => Date.now());
 
+  const autoSitAttemptKeyRef = useRef<string | null>(null);
   const pendingWalkInRef = useRef(false);
   const hasViewRef = useRef(false);
   const hasSelfSeatRef = useRef(false);
@@ -244,7 +246,7 @@ export function App() {
         }
         setPenaltyEvent(msg.event);
       } else if (msg.type === 'LEFT_ROOM') {
-        setAutoSeatPending(false);
+        autoSitAttemptKeyRef.current = null;
         pendingWalkInRef.current = false;
         setView(null);
         setIsLocal(false);
@@ -255,7 +257,7 @@ export function App() {
         wsClientRef.current?.send({ type: 'LIST_ROOMS' });
       } else if (msg.type === 'ERROR') {
         if (!hasViewRef.current) {
-          setAutoSeatPending(false);
+          autoSitAttemptKeyRef.current = null;
           pendingWalkInRef.current = false;
         }
         setLobbyError(msg.error);
@@ -334,19 +336,32 @@ export function App() {
   }, [view, showToast]);
 
   useEffect(() => {
-    if (!autoSeatPending || !view) return;
-    const alreadySeated = view.seats.some((s) => s?.isSelf);
-    if (!alreadySeated) {
-      const emptySeats = view.seats
-        .map((s, idx) => (s ? -1 : idx))
-        .filter((idx) => idx >= 0);
-      if (emptySeats.length > 0) {
-        const targetIdx = emptySeats[Math.floor(Math.random() * emptySeats.length)];
-        activeClientRef.current?.send({ type: 'SIT_DOWN', seatIndex: targetIdx });
-      }
+    if (!view || isLocal) {
+      autoSitAttemptKeyRef.current = null;
+      return;
     }
-    setAutoSeatPending(false);
-  }, [autoSeatPending, view]);
+    const existingSelf = view.seats.find((s) => s?.isSelf) ?? null;
+    if (existingSelf) {
+      autoSitAttemptKeyRef.current = null;
+      saveActiveRoomSeat(view.roomCode, existingSelf.seatIndex);
+      return;
+    }
+    const emptySeats = view.seats
+      .map((s, idx) => (s ? -1 : idx))
+      .filter((idx) => idx >= 0);
+    if (emptySeats.length === 0) return;
+
+    const attemptKey = `${view.roomCode}:${emptySeats.join(',')}`;
+    if (autoSitAttemptKeyRef.current === attemptKey) return;
+    autoSitAttemptKeyRef.current = attemptKey;
+
+    const preferred = loadSavedRoomSeat(view.roomCode);
+    const targetIdx =
+      preferred !== null && view.seats[preferred] === null
+        ? preferred
+        : emptySeats[Math.floor(Math.random() * emptySeats.length)];
+    activeClientRef.current?.send({ type: 'SIT_DOWN', seatIndex: targetIdx });
+  }, [view, isLocal]);
 
   useEffect(() => {
     if (!connected) return;
@@ -494,9 +509,9 @@ export function App() {
   }, [handleChangePlayerId, showToast]);
 
   const executeRoomEntry = useCallback((entry: PendingRoomEntry) => {
+    autoSitAttemptKeyRef.current = null;
     if (entry.mode === 'local') {
       setIsLocal(true);
-      setAutoSeatPending(false);
       activeClientRef.current = localClientRef.current;
       localClientRef.current?.send({
         type: 'CREATE_ROOM',
@@ -514,7 +529,6 @@ export function App() {
       });
     } else if (entry.mode === 'create') {
       setIsLocal(false);
-      setAutoSeatPending(true);
       activeClientRef.current = wsClientRef.current;
       wsClientRef.current?.send({
         type: 'CREATE_ROOM',
@@ -532,7 +546,6 @@ export function App() {
       });
     } else {
       setIsLocal(false);
-      setAutoSeatPending(true);
       activeClientRef.current = wsClientRef.current;
       wsClientRef.current?.send({
         type: 'JOIN_ROOM',

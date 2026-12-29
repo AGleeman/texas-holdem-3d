@@ -118,7 +118,7 @@ export function createPokerServer(options = {}) {
   const botDelayMinMs = options.botDelayMinMs ?? 850;
   const botDelayMaxMs = options.botDelayMaxMs ?? 1500;
   const roomCleanupDelayMs = options.roomCleanupDelayMs ?? 10 * 60 * 1000;
-  const disconnectGraceMs = options.disconnectGraceMs ?? 30000;
+  const disconnectGraceMs = options.disconnectGraceMs ?? 120000;
   const disconnectTurnTimeoutMs = options.disconnectTurnTimeoutMs ?? 5000;
   const autoDealWaitMs = options.autoDealWaitMs ?? 4000;
   const autoNextHandMs = options.autoNextHandMs ?? 5000;
@@ -794,7 +794,7 @@ export function createPokerServer(options = {}) {
       scheduleAutoDealIfNeeded(roomCode);
     } else {
       markPlayerDisconnected(room.state, playerId);
-      resetEmptyTimedRoomToWaiting(room);
+      // Do NOT reset the room during the grace window so brief disconnects/refreshes restore the exact seat & hand!
       broadcastRoomState(roomCode);
       scheduleTurnTimeoutIfNeeded(roomCode);
       scheduleAutoDealIfNeeded(roomCode);
