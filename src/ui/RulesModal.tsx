@@ -16,7 +16,7 @@ export const RulesModal: React.FC<RulesModalProps> = ({ onClose }) => {
           <section>
             <h3>一、开房与基础操作</h3>
             <ul>
-              <li>开房时可自定义<strong>所有玩家的初始筹码</strong>；点击「本地单机开局」可免服务器游玩，点 <strong>+ 添加 AI</strong> 可加测试对手。</li>
+              <li>开房时可自定义<strong>初始筹码</strong>、<strong>大厅持续时间</strong>（如 1 小时，到点自动封桌）以及<strong>人齐自动发牌</strong>；每手牌摊牌后荷官会停顿约 5 秒自动发下一手。</li>
               <li>鼠标左右拖动、手机滑屏或按 <strong>A / D</strong> 转头观察其他玩家与墙上趣味海报；按 <strong>Tab</strong> 打开计分榜查看水上/水下与各玩家缺失部位。</li>
               <li><strong>席位烙印与离场契约：</strong>推门确认后魔鬼会打上座位号烙印并锁定原位，入座后不可离座或换位；若未盈利（非水上）就退出牌局，离场时会被魔鬼收走灵魂。</li>
             </ul>
@@ -24,7 +24,7 @@ export const RulesModal: React.FC<RulesModalProps> = ({ onClose }) => {
           <section>
             <h3>二、暗中换牌与贿赂荷官发牌</h3>
             <ul>
-              <li><strong>暗中换牌：</strong>偷换自己的底牌。</li>
+              <li><strong>暗中换牌：</strong>偷换自己的底牌，<strong>不限回合次数随时可换</strong>（每次换牌仍会触发细微破绽，可被他人指认）。</li>
               <li><strong>贿赂荷官：</strong>专注操控发牌——<strong>指定下张公共牌</strong> / <strong>荷官暗发好牌</strong> / <strong>偷窥暗牌</strong>。</li>
               <li><strong>QTE 操作：</strong>电脑端按<strong>空格键</strong>，手机端<strong>直接轻触 QTE 区域或底部按钮</strong>即可触发。</li>
               <li><strong>部位挂钩干扰（卡牌始终清晰）：</strong>缺右手微抖、缺双手抖动+轻度晃动、缺一只脚重度抖动+中度晃动、缺双脚抖动+旋转。</li>

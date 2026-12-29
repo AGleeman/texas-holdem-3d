@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Card, ClientRoomView, ObjectionResultEvent } from './engine/types.js';
+import { BODY_PART_SEQUENCE } from './engine/bodyParts.js';
 import { formatRank } from './engine/pokerEval.js';
 import { PokerTableScene } from './scene/PokerTableScene.js';
 import {
@@ -29,8 +30,8 @@ import { DevilExitOverlay, type DevilExitData } from './ui/DevilExitOverlay.js';
 import { Card2D } from './ui/Card2D.js';
 
 type PendingRoomEntry =
-  | { mode: 'local'; name: string; startingChips: number }
-  | { mode: 'create'; name: string; startingChips: number }
+  | { mode: 'local'; name: string; startingChips: number; durationMinutes: number; autoDeal: boolean }
+  | { mode: 'create'; name: string; startingChips: number; durationMinutes: number; autoDeal: boolean }
   | { mode: 'join'; roomCode: string; name: string };
 
 const SPOKEN_SUIT: Record<Card['suit'], string> = {
@@ -59,6 +60,7 @@ export function App() {
   const [lobbyError, setLobbyError] = useState<string | null>(null);
 
   const [yawDeg, setYawDeg] = useState(0);
+  const [webglFallback, setWebglFallback] = useState(false);
   const [showRules, setShowRules] = useState(false);
   const [showScoreboard, setShowScoreboard] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
@@ -268,22 +270,31 @@ export function App() {
       return;
     }
 
-    if (!sceneRef.current) {
-      sceneRef.current = new PokerTableScene(sceneContainerRef.current, {
-        onSeatClick: (seatIndex) => {
-          if (!hasSelfSeatRef.current) {
-            activeClientRef.current?.send({ type: 'SIT_DOWN', seatIndex });
-          }
-        },
-        onYawChange: (deg) => setYawDeg(deg),
-      });
+    if (!sceneRef.current && !webglFallback) {
+      try {
+        sceneRef.current = new PokerTableScene(sceneContainerRef.current, {
+          onSeatClick: (seatIndex) => {
+            if (!hasSelfSeatRef.current) {
+              activeClientRef.current?.send({ type: 'SIT_DOWN', seatIndex });
+            }
+          },
+          onYawChange: (deg) => setYawDeg(deg),
+        });
+      } catch (err) {
+        console.error('[WebGL Fallback]', err);
+        setWebglFallback(true);
+        showToast('当前设备不支持 3D WebGL，已自动切换为 2D 牌桌模式');
+        return;
+      }
     }
-    sceneRef.current.syncState(view);
-    if (pendingWalkInRef.current) {
-      sceneRef.current.playSeatWalkIn(1.4);
-      pendingWalkInRef.current = false;
+    if (sceneRef.current) {
+      sceneRef.current.syncState(view);
+      if (pendingWalkInRef.current) {
+        sceneRef.current.playSeatWalkIn(1.4);
+        pendingWalkInRef.current = false;
+      }
     }
-  }, [view]);
+  }, [view, webglFallback, showToast]);
 
   useEffect(() => {
     if (view?.selfPrivate?.activeSwapSession) setShowSwapModal(true);
@@ -335,7 +346,11 @@ export function App() {
         type: 'CREATE_ROOM',
         name: entry.name,
         playerToken: getOrCreatePlayerToken(),
-        config: { startingChips: entry.startingChips },
+        config: {
+          startingChips: entry.startingChips,
+          durationMinutes: entry.durationMinutes,
+          autoDeal: entry.autoDeal,
+        },
       });
     } else if (entry.mode === 'create') {
       setIsLocal(false);
@@ -345,7 +360,11 @@ export function App() {
         type: 'CREATE_ROOM',
         name: entry.name,
         playerToken: getOrCreatePlayerToken(),
-        config: { startingChips: entry.startingChips },
+        config: {
+          startingChips: entry.startingChips,
+          durationMinutes: entry.durationMinutes,
+          autoDeal: entry.autoDeal,
+        },
       });
     } else {
       setIsLocal(false);
@@ -360,19 +379,29 @@ export function App() {
     }
   }, []);
 
-  const handleStartLocal = (name: string, startingChips: number) => {
+  const handleStartLocal = (
+    name: string,
+    startingChips: number,
+    durationMinutes: number,
+    autoDeal: boolean
+  ) => {
     saveName(name);
     setLobbyError(null);
     clearIntroTimers();
-    setPendingEntry({ mode: 'local', name, startingChips });
+    setPendingEntry({ mode: 'local', name, startingChips, durationMinutes, autoDeal });
     setIntroPhase('devil_ask');
   };
 
-  const handleCreateRoom = (name: string, startingChips: number) => {
+  const handleCreateRoom = (
+    name: string,
+    startingChips: number,
+    durationMinutes: number,
+    autoDeal: boolean
+  ) => {
     saveName(name);
     setLobbyError(null);
     clearIntroTimers();
-    setPendingEntry({ mode: 'create', name, startingChips });
+    setPendingEntry({ mode: 'create', name, startingChips, durationMinutes, autoDeal });
     setIntroPhase('devil_ask');
   };
 
@@ -474,7 +503,68 @@ export function App() {
         />
       ) : (
         <div className="game-viewport">
-          <div className="scene-container" ref={sceneContainerRef} />
+          <div className="scene-container" ref={sceneContainerRef}>
+            {webglFallback && (
+              <div className="fallback-table-2d">
+                <div className="fallback-center">
+                  <div className="fallback-pot">
+                    底池 <strong className="gold-text">{view.pot}</strong>
+                  </div>
+                  {view.street !== 'WAITING' && selfSeat?.visionState !== 'blind' && (
+                    <div className="fallback-community-row">
+                      {[0, 1, 2, 3, 4].map((idx) => {
+                        const c = view.communityCards[idx];
+                        return c ? (
+                          <Card2D key={c.id} card={c} size="md" />
+                        ) : (
+                          <div key={idx} className="card-slot-empty" />
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+                <div className="fallback-seat-grid">
+                  {view.seats.map((s, idx) => {
+                    if (!s) {
+                      return (
+                        <button
+                          key={idx}
+                          type="button"
+                          className="fallback-seat-card is-empty"
+                          disabled={Boolean(selfSeat)}
+                          onClick={() => activeClientRef.current?.send({ type: 'SIT_DOWN', seatIndex: idx })}
+                        >
+                          <div className="fallback-seat-head">#{idx + 1} 空位</div>
+                          <div className="fallback-seat-sub">{selfSeat ? '等待入座' : '点击坐下'}</div>
+                        </button>
+                      );
+                    }
+                    const missing = BODY_PART_SEQUENCE.filter((k) => !s.bodyParts[k]).length;
+                    return (
+                      <div
+                        key={idx}
+                        className={`fallback-seat-card ${s.isSelf ? 'is-self' : ''} ${s.isTurn ? 'is-turn' : ''} ${s.dead ? 'is-dead' : ''} ${s.folded ? 'is-folded' : ''}`}
+                      >
+                        <div className="fallback-seat-head">
+                          <span>#{idx + 1} {s.name}</span>
+                          {s.isDealer && <span className="fallback-badge">庄</span>}
+                        </div>
+                        <div className="fallback-seat-sub">
+                          筹码 <strong className="gold-text">{s.chips}</strong>
+                          {s.streetBet > 0 && ` · 注 ${s.streetBet}`}
+                        </div>
+                        <div className="fallback-seat-meta">
+                          {s.lastActionLabel || (s.dead ? '阵亡' : s.ready ? '已准备' : '等待')}
+                          {missing > 0 && ` · 缺 ${missing}`}
+                          {!s.isBot && !s.connected && ' · 离线'}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
 
           {selfSeat?.visionState === 'left_only' && !selfSeat.dead && view.street !== 'GAME_OVER' && (
             <>
@@ -583,30 +673,7 @@ export function App() {
             </div>
           )}
 
-          {selfSeat && !isBlindMode && view.street !== 'GAME_OVER' && (
-            <div className="touch-look-bar">
-              <button
-                className="touch-look-btn"
-                onClick={() => sceneRef.current?.nudgeCameraYaw(0.45)}
-              >
-                ◀ 左看
-              </button>
-              <button
-                className="touch-look-btn"
-                onClick={() => sceneRef.current?.resetCameraYaw()}
-              >
-                回正
-              </button>
-              <button
-                className="touch-look-btn"
-                onClick={() => sceneRef.current?.nudgeCameraYaw(-0.45)}
-              >
-                右看 ▶
-              </button>
-            </div>
-          )}
-
-          {selfSeat && !isBlindMode && view.street !== 'GAME_OVER' && (
+          {selfSeat && !isBlindMode && !webglFallback && view.street !== 'GAME_OVER' && (
             <div className="camera-hint hide-sm">
               左右拖动鼠标或按 A / D 观察 · Tab 计分榜
             </div>
@@ -622,9 +689,12 @@ export function App() {
 
           <ActionBar
             view={view}
+            webglFallback={webglFallback}
+            onLookLeft={() => sceneRef.current?.nudgeCameraYaw(0.45)}
+            onLookReset={() => sceneRef.current?.resetCameraYaw()}
+            onLookRight={() => sceneRef.current?.nudgeCameraYaw(-0.45)}
             onToggleReady={() => activeClientRef.current?.send({ type: 'TOGGLE_READY' })}
             onStartGame={(force) => activeClientRef.current?.send({ type: 'START_GAME', force: Boolean(force) })}
-            onNextHand={() => activeClientRef.current?.send({ type: 'NEXT_HAND' })}
             onAddBot={() => activeClientRef.current?.send({ type: 'ADD_BOT' })}
             onRemoveLastBot={() => {
               const lastBot = [...view.seats].reverse().find((s) => s?.isBot);

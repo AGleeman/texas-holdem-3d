@@ -10,14 +10,34 @@ interface LobbyScreenProps {
   error: string | null;
   onChangePlayerId: (id: string) => void;
   onOpenHistory: () => void;
-  onStartLocal: (name: string, startingChips: number) => void;
-  onCreateRoom: (name: string, startingChips: number) => void;
+  onStartLocal: (name: string, startingChips: number, durationMinutes: number, autoDeal: boolean) => void;
+  onCreateRoom: (name: string, startingChips: number, durationMinutes: number, autoDeal: boolean) => void;
   onJoinRoom: (roomCode: string, name: string) => void;
   onRefreshRooms: () => void;
   onOpenRules: () => void;
 }
 
 const CHIP_PRESETS = [500, 1000, 2000, 5000, 10000];
+const DURATION_PRESETS = [
+  { label: '30 分钟', value: 30 },
+  { label: '1 小时', value: 60 },
+  { label: '2 小时', value: 120 },
+  { label: '3 小时', value: 180 },
+  { label: '不限时', value: 0 },
+];
+
+function formatRoomRemaining(expiresAt?: number | null): string | null {
+  if (!expiresAt) return null;
+  const diff = expiresAt - Date.now();
+  if (diff <= 0) return '即将封桌';
+  const mins = Math.ceil(diff / 60_000);
+  if (mins >= 60) {
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    return m > 0 ? `剩 ${h}小时${m}分` : `剩 ${h}小时`;
+  }
+  return `剩 ${mins} 分钟`;
+}
 
 export const LobbyScreen: React.FC<LobbyScreenProps> = ({
   connected,
@@ -36,6 +56,8 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
 }) => {
   const [name, setName] = useState(initialName || '火柴人玩家');
   const [chipsText, setChipsText] = useState('1000');
+  const [durationMinutes, setDurationMinutes] = useState(60);
+  const [autoDeal, setAutoDeal] = useState(true);
   const [roomCode, setRoomCode] = useState(initialRoomCode);
   const [editingId, setEditingId] = useState(false);
   const [idDraft, setIdDraft] = useState(playerId);
@@ -156,13 +178,37 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
             </div>
           </div>
 
+          <div className="field-label">
+            牌局持续时间（小时制大厅 · 到点自动封桌）
+            <div className="duration-preset-row">
+              {DURATION_PRESETS.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  className={`btn btn-xs ${durationMinutes === opt.value ? 'btn-gold' : 'btn-ghost'}`}
+                  onClick={() => setDurationMinutes(opt.value)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+            <label className="check-label" style={{ marginTop: 4 }}>
+              <input
+                type="checkbox"
+                checked={autoDeal}
+                onChange={(e) => setAutoDeal(e.target.checked)}
+              />
+              人齐荷官自动发牌（开局满 2 人免手动点开始）
+            </label>
+          </div>
+
           <div className="online-panel">
             <button
               className="btn btn-gold btn-lg"
               disabled={!connected}
-              onClick={() => onCreateRoom(validName, safeChips)}
+              onClick={() => onCreateRoom(validName, safeChips, durationMinutes, autoDeal)}
             >
-              创建多人房间（初始 {safeChips} 筹码）
+              创建多人房间（{durationMinutes > 0 ? `${durationMinutes}分钟 · ` : ''}{safeChips} 筹码）
             </button>
 
             <div className="join-row">
@@ -201,6 +247,8 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                         </div>
                         <div className="room-item-meta">
                           {r.playerCount}/{r.maxSeats} 人 · 盲注 {r.blinds} · {r.street === 'WAITING' ? '等待中' : `第 ${r.handNumber} 手`}
+                          {r.autoDeal && ' · 自动发牌'}
+                          {formatRoomRemaining(r.expiresAt) && ` · ${formatRoomRemaining(r.expiresAt)}`}
                         </div>
                       </div>
                       <button
@@ -219,7 +267,7 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
 
           <button
             className="btn btn-secondary"
-            onClick={() => onStartLocal(validName, safeChips)}
+            onClick={() => onStartLocal(validName, safeChips, durationMinutes, autoDeal)}
           >
             单人本地练习（免服务器 · 可加 AI）
           </button>

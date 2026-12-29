@@ -4,9 +4,12 @@ import { Card2D } from './Card2D.js';
 
 interface ActionBarProps {
   view: ClientRoomView;
+  webglFallback?: boolean;
+  onLookLeft: () => void;
+  onLookReset: () => void;
+  onLookRight: () => void;
   onToggleReady: () => void;
   onStartGame: (force?: boolean) => void;
-  onNextHand: () => void;
   onAddBot: () => void;
   onRemoveLastBot: () => void;
   onUpdateConfig: (partial: Partial<RoomConfig>) => void;
@@ -21,9 +24,12 @@ interface ActionBarProps {
 
 export const ActionBar: React.FC<ActionBarProps> = ({
   view,
+  webglFallback = false,
+  onLookLeft,
+  onLookReset,
+  onLookRight,
   onToggleReady,
   onStartGame,
-  onNextHand,
   onAddBot,
   onRemoveLastBot,
   onUpdateConfig,
@@ -43,6 +49,17 @@ export const ActionBar: React.FC<ActionBarProps> = ({
   const unreadyHumans = eligibleSeated.filter((s) => s !== null && !s.isBot && !s.ready);
   const [showHostSettings, setShowHostSettings] = useState(false);
   const [showForceStartModal, setShowForceStartModal] = useState(false);
+  const [dealNow, setDealNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (view.autoDealAt === null) return;
+    setDealNow(Date.now());
+    const id = window.setInterval(() => setDealNow(Date.now()), 250);
+    return () => window.clearInterval(id);
+  }, [view.autoDealAt]);
+
+  const autoDealSec =
+    view.autoDealAt !== null ? Math.max(1, Math.ceil((view.autoDealAt - dealNow) / 1000)) : null;
 
   const toCall = selfSeat ? Math.max(0, view.currentBet - selfSeat.streetBet) : 0;
   const minRaiseTo = view.currentBet + view.minRaise;
@@ -90,14 +107,30 @@ export const ActionBar: React.FC<ActionBarProps> = ({
   const nextEx = selfSeat && !isDead ? (view.selfPrivate?.nextExchangePart ?? null) : null;
   const redeemCount = selfSeat && !isDead ? (view.selfPrivate?.redeemableParts.length ?? 0) : 0;
 
-  const canCheat = Boolean(
+  const hasActiveQte = Boolean(
+    view.selfPrivate?.activeSwapSession || view.selfPrivate?.activeBribeSession
+  );
+
+  // Unlimited swap cheating: players can swap anytime during an active hand (no per-street limit)
+  const canSwapCheat = Boolean(
     view.config.allowCheating &&
       selfSeat &&
       !isDead &&
       isHandActive &&
       !selfSeat.folded &&
       selfSeat.holeCards?.length === 2 &&
-      !view.selfPrivate?.cheatedThisStreet
+      !hasActiveQte
+  );
+
+  const canBribeCheat = Boolean(
+    view.config.allowCheating &&
+      selfSeat &&
+      !isDead &&
+      isHandActive &&
+      !selfSeat.folded &&
+      selfSeat.holeCards?.length === 2 &&
+      !view.selfPrivate?.cheatedThisStreet &&
+      !hasActiveQte
   );
 
   const canObject = Boolean(
@@ -175,9 +208,54 @@ export const ActionBar: React.FC<ActionBarProps> = ({
         </div>
       )}
 
+      {selfSeat && !isBlind && !webglFallback && (
+        <div className="touch-look-bar">
+          <button type="button" className="touch-look-btn" onClick={onLookLeft}>
+            ◀ 左看
+          </button>
+          <button type="button" className="touch-look-btn" onClick={onLookReset}>
+            回正
+          </button>
+          <button type="button" className="touch-look-btn" onClick={onLookRight}>
+            右看 ▶
+          </button>
+        </div>
+      )}
+
+      {isHandActive && selfSeat && !isBlind && !isDead && (
+        <div className="mobile-hand-strip">
+          <div className="mobile-hand-cards">
+            {selfSeat.folded ? (
+              <span className="hint-text">已弃牌</span>
+            ) : selfSeat.holeCards && selfSeat.holeCards.length > 0 ? (
+              selfSeat.holeCards.map((c) => <Card2D key={c.id} card={c} size="md" />)
+            ) : (
+              <span className="hint-text">待发牌</span>
+            )}
+          </div>
+          <div className="mobile-hand-meta">
+            <span className="chips-pill">筹码 <strong className="gold-text">{selfSeat.chips}</strong></span>
+            <span className={`mobile-turn-badge ${isMyTurn ? 'is-my-turn' : ''}`}>
+              {isMyTurn
+                ? '轮到你行动'
+                : selfSeat.folded
+                ? '本手已弃牌'
+                : selfSeat.allIn
+                ? '已全下'
+                : `等待 #${(view.currentTurnSeatIndex ?? 0) + 1} 号`}
+            </span>
+          </div>
+        </div>
+      )}
+
       <div className="action-bar">
         {isWaiting ? (
           <div className="dock-row">
+            {autoDealSec !== null && (
+              <span className="autodeal-pill">
+                人齐！荷官 {autoDealSec} 秒后自动发牌…
+              </span>
+            )}
             {!selfSeat ? (
               <span className="hint-text">正在分配席位烙印并入座…（若满员请等待空位）</span>
             ) : (
@@ -288,12 +366,12 @@ export const ActionBar: React.FC<ActionBarProps> = ({
                 异议！指认出千
               </button>
             )}
-            {view.isHost ? (
-              <button className="btn btn-gold btn-lg" onClick={onNextHand}>
-                开启下一手
-              </button>
+            {autoDealSec !== null ? (
+              <span className="autodeal-pill">
+                荷官 {autoDealSec} 秒后自动发下一手…
+              </span>
             ) : (
-              <span className="hint-text">等待房主开启下一手...</span>
+              <span className="hint-text">等待玩家洗切部位或新玩家入座后自动发牌…</span>
             )}
           </div>
         ) : (
@@ -399,14 +477,14 @@ export const ActionBar: React.FC<ActionBarProps> = ({
                 <>
                   <button
                     className="btn btn-cheat btn-sm"
-                    disabled={!canCheat}
+                    disabled={!canSwapCheat}
                     onClick={onOpenSwapQte}
                   >
                     暗中换牌
                   </button>
                   <button
                     className="btn btn-cheat btn-sm"
-                    disabled={!canCheat || selfSeat.chips < Math.min(view.config.bigBlind, Math.max(1, selfSeat.chips))}
+                    disabled={!canBribeCheat || selfSeat.chips < Math.min(view.config.bigBlind, Math.max(1, selfSeat.chips))}
                     onClick={onOpenBribeQte}
                   >
                     贿赂荷官
@@ -469,6 +547,14 @@ export const ActionBar: React.FC<ActionBarProps> = ({
                 onChange={(e) => onUpdateConfig({ allowCheating: e.target.checked })}
               />
               允许玩家出千 (QTE)
+            </label>
+            <label className="check-label">
+              <input
+                type="checkbox"
+                checked={view.config.autoDeal}
+                onChange={(e) => onUpdateConfig({ autoDeal: e.target.checked })}
+              />
+              人齐荷官自动发牌
             </label>
           </div>
         )}

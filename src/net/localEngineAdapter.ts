@@ -4,9 +4,13 @@ import {
   addBot,
   buildClientView,
   callObjection,
+  closeExpiredRoom,
+  countDealEligiblePlayers,
   createRoomState,
   exchangeBodyPartForChips,
   handleBetAction,
+  hasHumanAwaitingWashCut,
+  isRoomExpired,
   kickPlayer,
   rebuyChips,
   redeemBodyPart,
@@ -37,6 +41,15 @@ export class LocalGameClient implements GameTransport {
   private state: RoomState | null = null;
   private playerId = 'local-player';
   private botTimer: number | null = null;
+  private autoDealTimer: number | null = null;
+  private autoDealMode: 'WAITING' | 'SHOWDOWN' | null = null;
+  private expiryTimer: number | null = null;
+  private readonly autoDealWaitMs = 3500;
+  private readonly autoNextHandMs = 5000;
+
+  private isHandActive(state: RoomState): boolean {
+    return state.street !== 'WAITING' && state.street !== 'SHOWDOWN' && state.street !== 'GAME_OVER';
+  }
 
   public onMessage(cb: (msg: ServerMessage) => void): () => void {
     this.listeners.add(cb);
@@ -54,11 +67,11 @@ export class LocalGameClient implements GameTransport {
   }
 
   public disconnect(): void {
-    this.clearBotTimer();
+    this.clearAllTimers();
   }
 
   public clearPendingRoom(): void {
-    this.clearBotTimer();
+    this.clearAllTimers();
     this.state = null;
   }
 
@@ -83,6 +96,140 @@ export class LocalGameClient implements GameTransport {
     if (this.botTimer !== null) {
       window.clearTimeout(this.botTimer);
       this.botTimer = null;
+    }
+  }
+
+  private clearAutoDeal(): void {
+    if (this.autoDealTimer !== null) {
+      window.clearTimeout(this.autoDealTimer);
+      this.autoDealTimer = null;
+    }
+    this.autoDealMode = null;
+  }
+
+  private clearExpiryTimer(): void {
+    if (this.expiryTimer !== null) {
+      window.clearTimeout(this.expiryTimer);
+      this.expiryTimer = null;
+    }
+  }
+
+  private clearAllTimers(): void {
+    this.clearBotTimer();
+    this.clearAutoDeal();
+    this.clearExpiryTimer();
+  }
+
+  private scheduleRoomExpiry(): void {
+    this.clearExpiryTimer();
+    const state = this.state;
+    if (!state || !state.expiresAt || state.street === 'GAME_OVER') return;
+    const delay = Math.max(0, state.expiresAt - Date.now());
+    this.expiryTimer = window.setTimeout(() => {
+      this.expiryTimer = null;
+      const st = this.state;
+      if (!st || this.isHandActive(st)) return;
+      if (closeExpiredRoom(st)) {
+        this.clearAutoDeal();
+        this.emitState();
+      }
+    }, delay);
+  }
+
+  private scheduleAutoDealIfNeeded(): void {
+    const state = this.state;
+    if (!state) return;
+
+    if (isRoomExpired(state) && !this.isHandActive(state) && state.street !== 'GAME_OVER') {
+      this.clearAutoDeal();
+      if (closeExpiredRoom(state)) {
+        this.emitState();
+      }
+      return;
+    }
+
+    if (state.street === 'GAME_OVER' || this.isHandActive(state)) {
+      this.clearAutoDeal();
+      if (state.autoDealAt !== null) {
+        state.autoDealAt = null;
+        this.emitState();
+      }
+      return;
+    }
+
+    if (state.street === 'WAITING') {
+      const eligible = countDealEligiblePlayers(state) >= 2 && Boolean(state.config.autoDeal);
+      if (!eligible) {
+        this.clearAutoDeal();
+        if (state.autoDealAt !== null) {
+          state.autoDealAt = null;
+          this.emitState();
+        }
+        return;
+      }
+      if (this.autoDealMode === 'WAITING' && this.autoDealTimer !== null) return;
+      this.clearAutoDeal();
+      this.autoDealMode = 'WAITING';
+      state.autoDealAt = Date.now() + this.autoDealWaitMs;
+      this.emitState();
+      this.autoDealTimer = window.setTimeout(() => {
+        this.clearAutoDeal();
+        const st = this.state;
+        if (!st || st.street !== 'WAITING' || !st.config.autoDeal) return;
+        if (isRoomExpired(st)) {
+          if (closeExpiredRoom(st)) this.emitState();
+          return;
+        }
+        if (countDealEligiblePlayers(st) < 2) {
+          this.scheduleAutoDealIfNeeded();
+          return;
+        }
+        startGame(st, st.hostPlayerId, Math.random, true);
+        this.emitState();
+        this.scheduleBotTurnIfNeeded();
+        this.scheduleAutoDealIfNeeded();
+      }, this.autoDealWaitMs);
+      return;
+    }
+
+    if (state.street === 'SHOWDOWN') {
+      if (countDealEligiblePlayers(state) >= 2) {
+        if (this.autoDealMode === 'SHOWDOWN' && this.autoDealTimer !== null) return;
+        this.clearAutoDeal();
+        this.autoDealMode = 'SHOWDOWN';
+        state.autoDealAt = Date.now() + this.autoNextHandMs;
+        this.emitState();
+        this.autoDealTimer = window.setTimeout(() => {
+          this.clearAutoDeal();
+          const st = this.state;
+          if (!st || st.street !== 'SHOWDOWN') return;
+          if (isRoomExpired(st)) {
+            if (closeExpiredRoom(st)) this.emitState();
+            return;
+          }
+          if (countDealEligiblePlayers(st) >= 2) {
+            startNextHand(st, null);
+            this.emitState();
+            this.scheduleBotTurnIfNeeded();
+            this.scheduleAutoDealIfNeeded();
+          } else {
+            this.scheduleAutoDealIfNeeded();
+          }
+        }, this.autoNextHandMs);
+        return;
+      }
+
+      this.clearAutoDeal();
+      const isTimedUnexpired =
+        state.config.durationMinutes > 0 && state.expiresAt !== null && Date.now() < state.expiresAt;
+      if (isTimedUnexpired && !hasHumanAwaitingWashCut(state)) {
+        state.street = 'WAITING';
+        state.autoDealAt = null;
+        this.emitState();
+      } else if (state.autoDealAt !== null) {
+        state.autoDealAt = null;
+        this.emitState();
+      }
     }
   }
 
@@ -116,6 +263,7 @@ export class LocalGameClient implements GameTransport {
           this.emitEffects(objRes.effects);
           this.emitState();
           this.scheduleBotTurnIfNeeded();
+          this.scheduleAutoDealIfNeeded();
           return;
         }
       }
@@ -129,6 +277,7 @@ export class LocalGameClient implements GameTransport {
         afterCheat.currentTurnSeatIndex !== turnSeat
       ) {
         this.scheduleBotTurnIfNeeded();
+        this.scheduleAutoDealIfNeeded();
         return;
       }
 
@@ -142,6 +291,7 @@ export class LocalGameClient implements GameTransport {
       }
       this.emitState();
       this.scheduleBotTurnIfNeeded();
+      this.scheduleAutoDealIfNeeded();
     }, delay);
   }
 
@@ -149,7 +299,7 @@ export class LocalGameClient implements GameTransport {
     const type = String(payload.type || '');
 
     if (type === 'CREATE_ROOM') {
-      this.clearBotTimer();
+      this.clearAllTimers();
       this.playerId = String(payload.playerToken || 'local-player');
       const name = String(payload.name || '玩家');
       this.state = createRoomState('LOCAL', this.playerId, name, payload.config as Partial<RoomConfig> | undefined);
@@ -158,6 +308,8 @@ export class LocalGameClient implements GameTransport {
       sitDown(this.state, this.playerId, randomSeat);
       this.emit({ type: 'IDENTITY', playerId: this.playerId, roomCode: 'LOCAL' });
       this.emitState();
+      this.scheduleRoomExpiry();
+      this.scheduleAutoDealIfNeeded();
       return;
     }
 
@@ -197,6 +349,7 @@ export class LocalGameClient implements GameTransport {
         break;
       case 'UPDATE_CONFIG':
         res = updateConfig(st, pid, (payload.config || {}) as Partial<RoomConfig>);
+        if (res.ok) this.scheduleRoomExpiry();
         break;
       case 'REBUY':
         res = rebuyChips(st, pid);
@@ -209,6 +362,7 @@ export class LocalGameClient implements GameTransport {
         break;
       case 'RESET_GAME':
         res = resetGame(st, pid);
+        if (res.ok) this.scheduleRoomExpiry();
         break;
       case 'EXCHANGE_BODY_PART':
         res = exchangeBodyPartForChips(st, pid);
@@ -263,5 +417,6 @@ export class LocalGameClient implements GameTransport {
     this.emitEffects(res.effects);
     this.emitState();
     this.scheduleBotTurnIfNeeded();
+    this.scheduleAutoDealIfNeeded();
   }
 }

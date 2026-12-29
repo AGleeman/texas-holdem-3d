@@ -569,4 +569,32 @@ describe('pokerEngine lifecycle, dealing-only bribe, objection, and beheading', 
       expect(st.street).toBe('SHOWDOWN');
     }
   });
+
+  it('allows unlimited swap cheating within the same street while preserving 52 unique cards', () => {
+    const st = createRoomState('SWAP', 'p1', 'Host');
+    joinRoom(st, 'p2', 'Guest');
+    sitDown(st, 'p1', 0);
+    sitDown(st, 'p2', 1);
+    toggleReady(st, 'p1', true);
+    toggleReady(st, 'p2', true);
+    expect(startGame(st, 'p1', () => 0.25).ok).toBe(true);
+
+    // Swap slot 0, then slot 1, then slot 0 again — all within PREFLOP!
+    for (const slot of [0, 1, 0] as Array<0 | 1>) {
+      const start = startCheatSwap(st, 'p1', slot, () => 0.42);
+      expect(start.ok).toBe(true);
+      const res = resolveCheatSwap(st, 'p1', start.data!.session.sessionId, true, 0, () => 0.42);
+      expect(res.ok).toBe(true);
+      expect(res.data?.swapped).toBe(true);
+      assertDeckInvariant(
+        st.deck,
+        [st.seats[0]!.holeCards, st.seats[1]!.holeCards],
+        st.communityCards,
+        st.riggedCommunityQueue
+      );
+    }
+
+    expect(st.street).toBe('PREFLOP');
+    expect(st.seats[0]!.unpunishedCheatCount).toBe(3);
+  });
 });

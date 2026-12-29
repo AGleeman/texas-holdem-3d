@@ -11,11 +11,15 @@ import {
   addBot,
   buildClientView,
   callObjection,
+  closeExpiredRoom,
+  countDealEligiblePlayers,
   createRoomState,
   exchangeBodyPartForChips,
   findPlayerSeat,
   getOccupiedSeats,
   handleBetAction,
+  hasHumanAwaitingWashCut,
+  isRoomExpired,
   joinRoom,
   kickPlayer,
   leaveRoom,
@@ -104,6 +108,8 @@ export function createPokerServer(options = {}) {
   const roomCleanupDelayMs = options.roomCleanupDelayMs ?? 10 * 60 * 1000;
   const disconnectGraceMs = options.disconnectGraceMs ?? 30000;
   const disconnectTurnTimeoutMs = options.disconnectTurnTimeoutMs ?? 5000;
+  const autoDealWaitMs = options.autoDealWaitMs ?? 4000;
+  const autoNextHandMs = options.autoNextHandMs ?? 5000;
   const statsFilePath =
     options.statsFilePath !== undefined
       ? options.statsFilePath
@@ -116,8 +122,12 @@ export function createPokerServer(options = {}) {
    *   clients: Map<string, WebSocket>,
    *   botTimer: ReturnType<typeof setTimeout> | null,
    *   turnTimeoutTimer: ReturnType<typeof setTimeout> | null,
+   *   autoDealTimer: ReturnType<typeof setTimeout> | null,
+   *   autoDealMode: 'WAITING' | 'SHOWDOWN' | null,
+   *   expiryTimer: ReturnType<typeof setTimeout> | null,
    *   disconnectTimers: Map<string, ReturnType<typeof setTimeout>>,
    *   cleanupTimer: ReturnType<typeof setTimeout> | null,
+   *   lastRecordedHand: number,
    * }>}
    */
   const rooms = new Map();
@@ -125,10 +135,20 @@ export function createPokerServer(options = {}) {
   /** @type {WeakMap<WebSocket, { playerId: string, roomCode: string | null, isAlive: boolean }>} */
   const socketMeta = new WeakMap();
 
+  function isHandActive(state) {
+    return state.street !== 'WAITING' && state.street !== 'SHOWDOWN' && state.street !== 'GAME_OVER';
+  }
+
   function listPublicRooms() {
     const out = [];
+    const now = Date.now();
     for (const [code, entry] of rooms.entries()) {
-      if (entry.clients.size === 0) continue;
+      const timedOpen =
+        entry.state.expiresAt !== null &&
+        now < entry.state.expiresAt &&
+        entry.state.street !== 'GAME_OVER';
+      if (entry.clients.size === 0 && !timedOpen) continue;
+      if (entry.clients.size === 0 && entry.state.street === 'GAME_OVER') continue;
       const seated = getOccupiedSeats(entry.state);
       out.push({
         roomCode: code,
@@ -140,6 +160,9 @@ export function createPokerServer(options = {}) {
         handNumber: entry.state.handNumber,
         allowCheating: entry.state.config.allowCheating,
         blinds: `${entry.state.config.smallBlind}/${entry.state.config.bigBlind}`,
+        durationMinutes: entry.state.config.durationMinutes,
+        expiresAt: entry.state.expiresAt,
+        autoDeal: entry.state.config.autoDeal,
       });
     }
     return out;
@@ -224,14 +247,158 @@ export function createPokerServer(options = {}) {
     }
   }
 
+  function clearAutoDeal(room) {
+    if (room.autoDealTimer) {
+      clearTimeout(room.autoDealTimer);
+      room.autoDealTimer = null;
+    }
+    room.autoDealMode = null;
+  }
+
+  function clearExpiryTimer(room) {
+    if (room.expiryTimer) {
+      clearTimeout(room.expiryTimer);
+      room.expiryTimer = null;
+    }
+  }
+
   function clearAllRoomTimers(room) {
     clearBotTimer(room);
     clearTurnTimeout(room);
+    clearAutoDeal(room);
+    clearExpiryTimer(room);
     for (const t of room.disconnectTimers.values()) clearTimeout(t);
     room.disconnectTimers.clear();
     if (room.cleanupTimer) {
       clearTimeout(room.cleanupTimer);
       room.cleanupTimer = null;
+    }
+  }
+
+  function scheduleRoomExpiry(roomCode) {
+    const room = rooms.get(roomCode);
+    if (!room) return;
+    clearExpiryTimer(room);
+    const { expiresAt, street } = room.state;
+    if (!expiresAt || street === 'GAME_OVER') return;
+    const delay = Math.max(0, expiresAt - Date.now());
+    room.expiryTimer = setTimeout(() => {
+      const cur = rooms.get(roomCode);
+      if (!cur) return;
+      cur.expiryTimer = null;
+      if (!isHandActive(cur.state)) {
+        if (closeExpiredRoom(cur.state)) {
+          clearAutoDeal(cur);
+          broadcastRoomState(roomCode);
+        }
+      }
+    }, delay);
+    if (typeof room.expiryTimer.unref === 'function') room.expiryTimer.unref();
+  }
+
+  function scheduleAutoDealIfNeeded(roomCode) {
+    const room = rooms.get(roomCode);
+    if (!room) return;
+    const state = room.state;
+
+    if (isRoomExpired(state) && !isHandActive(state) && state.street !== 'GAME_OVER') {
+      clearAutoDeal(room);
+      if (closeExpiredRoom(state)) {
+        broadcastRoomState(roomCode);
+      }
+      return;
+    }
+
+    if (state.street === 'GAME_OVER' || isHandActive(state)) {
+      clearAutoDeal(room);
+      if (state.autoDealAt !== null) {
+        state.autoDealAt = null;
+        broadcastRoomState(roomCode);
+      }
+      return;
+    }
+
+    if (state.street === 'WAITING') {
+      const eligible = countDealEligiblePlayers(state) >= 2 && Boolean(state.config.autoDeal);
+      if (!eligible) {
+        clearAutoDeal(room);
+        if (state.autoDealAt !== null) {
+          state.autoDealAt = null;
+          broadcastRoomState(roomCode);
+        }
+        return;
+      }
+      if (room.autoDealMode === 'WAITING' && room.autoDealTimer) return;
+      clearAutoDeal(room);
+      room.autoDealMode = 'WAITING';
+      state.autoDealAt = Date.now() + autoDealWaitMs;
+      broadcastRoomState(roomCode);
+      room.autoDealTimer = setTimeout(() => {
+        const cur = rooms.get(roomCode);
+        if (!cur) return;
+        clearAutoDeal(cur);
+        const st = cur.state;
+        if (st.street !== 'WAITING' || !st.config.autoDeal) return;
+        if (isRoomExpired(st)) {
+          if (closeExpiredRoom(st)) broadcastRoomState(roomCode);
+          return;
+        }
+        if (countDealEligiblePlayers(st) < 2) {
+          scheduleAutoDealIfNeeded(roomCode);
+          return;
+        }
+        startGame(st, st.hostPlayerId, Math.random, true);
+        broadcastRoomState(roomCode);
+        scheduleBotTurnIfNeeded(roomCode);
+        scheduleDisconnectedTurnIfNeeded(roomCode);
+        scheduleAutoDealIfNeeded(roomCode);
+      }, autoDealWaitMs);
+      if (typeof room.autoDealTimer.unref === 'function') room.autoDealTimer.unref();
+      return;
+    }
+
+    if (state.street === 'SHOWDOWN') {
+      if (countDealEligiblePlayers(state) >= 2) {
+        if (room.autoDealMode === 'SHOWDOWN' && room.autoDealTimer) return;
+        clearAutoDeal(room);
+        room.autoDealMode = 'SHOWDOWN';
+        state.autoDealAt = Date.now() + autoNextHandMs;
+        broadcastRoomState(roomCode);
+        room.autoDealTimer = setTimeout(() => {
+          const cur = rooms.get(roomCode);
+          if (!cur) return;
+          clearAutoDeal(cur);
+          const st = cur.state;
+          if (st.street !== 'SHOWDOWN') return;
+          if (isRoomExpired(st)) {
+            if (closeExpiredRoom(st)) broadcastRoomState(roomCode);
+            return;
+          }
+          if (countDealEligiblePlayers(st) >= 2) {
+            startNextHand(st, null);
+            broadcastRoomState(roomCode);
+            scheduleBotTurnIfNeeded(roomCode);
+            scheduleDisconnectedTurnIfNeeded(roomCode);
+            scheduleAutoDealIfNeeded(roomCode);
+          } else {
+            scheduleAutoDealIfNeeded(roomCode);
+          }
+        }, autoNextHandMs);
+        if (typeof room.autoDealTimer.unref === 'function') room.autoDealTimer.unref();
+        return;
+      }
+
+      clearAutoDeal(room);
+      const isTimedUnexpired =
+        state.config.durationMinutes > 0 && state.expiresAt !== null && Date.now() < state.expiresAt;
+      if (isTimedUnexpired && !hasHumanAwaitingWashCut(state)) {
+        state.street = 'WAITING';
+        state.autoDealAt = null;
+        broadcastRoomState(roomCode);
+      } else if (state.autoDealAt !== null) {
+        state.autoDealAt = null;
+        broadcastRoomState(roomCode);
+      }
     }
   }
 
@@ -265,6 +432,7 @@ export function createPokerServer(options = {}) {
       broadcastRoomState(roomCode);
       scheduleBotTurnIfNeeded(roomCode);
       scheduleDisconnectedTurnIfNeeded(roomCode);
+      scheduleAutoDealIfNeeded(roomCode);
     }, disconnectTurnTimeoutMs);
     if (typeof room.turnTimeoutTimer.unref === 'function') room.turnTimeoutTimer.unref();
   }
@@ -277,13 +445,18 @@ export function createPokerServer(options = {}) {
       room.cleanupTimer = null;
     }
     if (room.clients.size === 0) {
+      const remainingToExpiry =
+        room.state.expiresAt !== null && room.state.street !== 'GAME_OVER'
+          ? Math.max(0, room.state.expiresAt - Date.now()) + 60_000
+          : 0;
+      const delay = Math.max(roomCleanupDelayMs, remainingToExpiry);
       room.cleanupTimer = setTimeout(() => {
         const cur = rooms.get(roomCode);
         if (cur && cur.clients.size === 0) {
           clearAllRoomTimers(cur);
           rooms.delete(roomCode);
         }
-      }, roomCleanupDelayMs);
+      }, delay);
       if (typeof room.cleanupTimer.unref === 'function') room.cleanupTimer.unref();
     }
   }
@@ -325,6 +498,7 @@ export function createPokerServer(options = {}) {
           broadcastRoomState(roomCode);
           scheduleBotTurnIfNeeded(roomCode);
           scheduleDisconnectedTurnIfNeeded(roomCode);
+          scheduleAutoDealIfNeeded(roomCode);
           return;
         }
       }
@@ -337,6 +511,7 @@ export function createPokerServer(options = {}) {
       ) {
         scheduleBotTurnIfNeeded(roomCode);
         scheduleDisconnectedTurnIfNeeded(roomCode);
+        scheduleAutoDealIfNeeded(roomCode);
         return;
       }
 
@@ -352,6 +527,7 @@ export function createPokerServer(options = {}) {
       broadcastRoomState(roomCode);
       scheduleBotTurnIfNeeded(roomCode);
       scheduleDisconnectedTurnIfNeeded(roomCode);
+      scheduleAutoDealIfNeeded(roomCode);
     }, delay);
   }
 
@@ -374,10 +550,12 @@ export function createPokerServer(options = {}) {
       broadcastRoomState(roomCode);
       scheduleBotTurnIfNeeded(roomCode);
       scheduleDisconnectedTurnIfNeeded(roomCode);
+      scheduleAutoDealIfNeeded(roomCode);
     } else {
       markPlayerDisconnected(room.state, playerId);
       broadcastRoomState(roomCode);
       scheduleDisconnectedTurnIfNeeded(roomCode);
+      scheduleAutoDealIfNeeded(roomCode);
       clearDisconnectTimer(room, playerId);
       const timer = setTimeout(() => {
         const cur = rooms.get(roomCode);
@@ -390,6 +568,7 @@ export function createPokerServer(options = {}) {
         broadcastRoomState(roomCode);
         scheduleBotTurnIfNeeded(roomCode);
         scheduleDisconnectedTurnIfNeeded(roomCode);
+        scheduleAutoDealIfNeeded(roomCode);
         scheduleCleanupIfEmpty(roomCode);
       }, disconnectGraceMs);
       if (typeof timer.unref === 'function') timer.unref();
@@ -438,6 +617,9 @@ export function createPokerServer(options = {}) {
         clients: new Map([[token, ws]]),
         botTimer: null,
         turnTimeoutTimer: null,
+        autoDealTimer: null,
+        autoDealMode: null,
+        expiryTimer: null,
         disconnectTimers: new Map(),
         cleanupTimer: null,
         lastRecordedHand: 0,
@@ -445,6 +627,8 @@ export function createPokerServer(options = {}) {
       meta.roomCode = roomCode;
       safeSend(ws, { type: 'IDENTITY', playerId: token, roomCode });
       broadcastRoomState(roomCode);
+      scheduleRoomExpiry(roomCode);
+      scheduleAutoDealIfNeeded(roomCode);
       return;
     }
 
@@ -479,6 +663,7 @@ export function createPokerServer(options = {}) {
       broadcastRoomState(code);
       scheduleBotTurnIfNeeded(code);
       scheduleDisconnectedTurnIfNeeded(code);
+      scheduleAutoDealIfNeeded(code);
       return;
     }
 
@@ -548,6 +733,7 @@ export function createPokerServer(options = {}) {
       }
       case 'UPDATE_CONFIG':
         res = updateConfig(state, pid, msg.config || {});
+        if (res.ok) scheduleRoomExpiry(roomCode);
         break;
       case 'REBUY':
         res = rebuyChips(state, pid);
@@ -562,6 +748,7 @@ export function createPokerServer(options = {}) {
         recordHandIfSettled(room);
         room.lastRecordedHand = 0;
         res = resetGame(state, pid);
+        if (res.ok) scheduleRoomExpiry(roomCode);
         break;
       case 'EXCHANGE_BODY_PART':
         res = exchangeBodyPartForChips(state, pid);
@@ -629,6 +816,7 @@ export function createPokerServer(options = {}) {
     broadcastRoomState(roomCode);
     scheduleBotTurnIfNeeded(roomCode);
     scheduleDisconnectedTurnIfNeeded(roomCode);
+    scheduleAutoDealIfNeeded(roomCode);
   }
 
   // HTTP server: static files + health + public room list

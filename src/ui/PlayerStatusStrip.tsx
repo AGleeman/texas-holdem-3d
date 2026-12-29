@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import type { ClientRoomView } from '../engine/types.js';
 import { BODY_PART_LABELS, BODY_PART_SEQUENCE, HOLD_POSE_LABELS, VISION_STATE_LABELS } from '../engine/bodyParts.js';
 import { Card2D } from './Card2D.js';
@@ -25,6 +25,16 @@ const STREET_LABEL: Record<string, string> = {
   GAME_OVER: '对局结束',
 };
 
+function formatCountdown(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  const mm = String(m).padStart(2, '0');
+  const ss = String(s).padStart(2, '0');
+  return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+}
+
 export const PlayerStatusStrip: React.FC<PlayerStatusStripProps> = ({
   view,
   isLocal,
@@ -36,6 +46,24 @@ export const PlayerStatusStrip: React.FC<PlayerStatusStripProps> = ({
   onOpenRules,
   onLeaveRoom,
 }) => {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (view.expiresAt === null) return;
+    setNow(Date.now());
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [view.expiresAt]);
+
+  const remainingMs = view.expiresAt !== null ? view.expiresAt - now : null;
+  const timerClass =
+    remainingMs === null
+      ? ''
+      : remainingMs < 60_000
+      ? 'timer-pill timer-urgent'
+      : remainingMs < 5 * 60_000
+      ? 'timer-pill timer-warn'
+      : 'timer-pill';
+
   const selfSeat = view.seats.find((s) => s?.isSelf) ?? null;
   const offlineCount = view.seats.filter((s) => s && !s.isBot && !s.connected).length;
   const hostName =
@@ -67,6 +95,11 @@ export const PlayerStatusStrip: React.FC<PlayerStatusStripProps> = ({
           底池 <strong className="gold-text">{view.pot}</strong>
         </div>
         <div className="hud-chip">{STREET_LABEL[view.street] || view.street}</div>
+        {remainingMs !== null && (
+          <div className={`hud-chip ${timerClass}`}>
+            {remainingMs > 0 ? `剩余 ${formatCountdown(remainingMs)}` : '时间已到'}
+          </div>
+        )}
         {view.isHost ? (
           <span className="host-pill">房主</span>
         ) : (

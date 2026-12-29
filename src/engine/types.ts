@@ -90,6 +90,10 @@ export interface RoomConfig {
   bigBlind: number;
   allowCheating: boolean;
   allowBotCheating: boolean;
+  /** 0 = unlimited; otherwise 5..720 minutes */
+  durationMinutes: number;
+  /** Auto-start game in WAITING room once >= 2 eligible players are seated */
+  autoDeal: boolean;
 }
 
 export interface SeatPlayer {
@@ -213,6 +217,8 @@ export interface RoomState {
   nextLogId: number;
   createdAt: number;
   updatedAt: number;
+  expiresAt: number | null;
+  autoDealAt: number | null;
 }
 
 export interface ClientSeatView {
@@ -300,6 +306,8 @@ export interface ClientRoomView {
   gameOverReason: string | null;
   logs: ActionLogEntry[];
   updatedAt: number;
+  expiresAt: number | null;
+  autoDealAt: number | null;
 }
 
 export interface PartLossEvent {

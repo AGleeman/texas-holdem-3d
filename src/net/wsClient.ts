@@ -16,6 +16,9 @@ export interface PublicRoomSummary {
   handNumber: number;
   allowCheating: boolean;
   blinds: string;
+  durationMinutes?: number;
+  expiresAt?: number | null;
+  autoDeal?: boolean;
 }
 
 export type ServerMessage =

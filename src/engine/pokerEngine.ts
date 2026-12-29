@@ -51,6 +51,8 @@ export const DEFAULT_ROOM_CONFIG: RoomConfig = {
   bigBlind: 20,
   allowCheating: true,
   allowBotCheating: false,
+  durationMinutes: 0,
+  autoDeal: false,
 };
 
 let seqCounter = 1;
@@ -90,12 +92,23 @@ export function createRoomState(
     partialConfig?.bigBlind !== undefined
       ? Math.max(smallBlind * 2, Math.floor(Number(partialConfig.bigBlind)))
       : smallBlind * 2;
+  const rawDuration =
+    partialConfig?.durationMinutes !== undefined
+      ? Math.floor(Number(partialConfig.durationMinutes))
+      : DEFAULT_ROOM_CONFIG.durationMinutes;
+  const durationMinutes =
+    Number.isFinite(rawDuration) && rawDuration > 0
+      ? Math.max(5, Math.min(720, rawDuration))
+      : 0;
+  const autoDeal = Boolean(partialConfig?.autoDeal ?? DEFAULT_ROOM_CONFIG.autoDeal);
   const config: RoomConfig = {
     startingChips,
     smallBlind,
     bigBlind,
     allowCheating: partialConfig?.allowCheating ?? DEFAULT_ROOM_CONFIG.allowCheating,
     allowBotCheating: partialConfig?.allowBotCheating ?? DEFAULT_ROOM_CONFIG.allowBotCheating,
+    durationMinutes,
+    autoDeal,
   };
   const state: RoomState = {
     roomCode,
@@ -130,6 +143,8 @@ export function createRoomState(
     nextLogId: 1,
     createdAt: now,
     updatedAt: now,
+    expiresAt: durationMinutes > 0 ? now + durationMinutes * 60_000 : null,
+    autoDealAt: null,
   };
   appendLog(state, `${state.members[hostPlayerId].name} 创建了房间 ${roomCode}`, now);
   return state;
@@ -166,6 +181,36 @@ function getNextOccupiedSeatIndex(
     if (p && predicate(p)) return idx;
   }
   return null;
+}
+
+export function isRoomExpired(state: RoomState, now: number = Date.now()): boolean {
+  return state.expiresAt !== null && now >= state.expiresAt;
+}
+
+export function closeExpiredRoom(state: RoomState, now: number = Date.now()): boolean {
+  if (!isRoomExpired(state, now)) return false;
+  if (isHandInProgress(state) || state.street === 'GAME_OVER') return false;
+  state.street = 'GAME_OVER';
+  state.currentTurnSeatIndex = null;
+  state.autoDealAt = null;
+  state.gameOverReason = '本场限时牌局时间已到，已自动封桌结算！';
+  appendLog(state, state.gameOverReason, now);
+  return true;
+}
+
+export function countDealEligiblePlayers(state: RoomState): number {
+  return getOccupiedSeats(state).filter(
+    (p) =>
+      !p.dead &&
+      (p.isBot || p.connected) &&
+      (p.chips > 0 || (p.isBot && getNextBodyPart(p.bodyParts) !== null))
+  ).length;
+}
+
+export function hasHumanAwaitingWashCut(state: RoomState): boolean {
+  return getOccupiedSeats(state).some(
+    (p) => !p.isBot && !p.dead && p.connected && p.chips <= 0 && getNextBodyPart(p.bodyParts) !== null
+  );
 }
 
 function isHandInProgress(state: RoomState): boolean {
@@ -487,6 +532,15 @@ export function updateConfig(
   if (partial.allowBotCheating !== undefined) {
     state.config.allowBotCheating = Boolean(partial.allowBotCheating);
   }
+  if (partial.autoDeal !== undefined) {
+    state.config.autoDeal = Boolean(partial.autoDeal);
+  }
+  if (partial.durationMinutes !== undefined) {
+    const raw = Math.floor(Number(partial.durationMinutes));
+    const val = Number.isFinite(raw) && raw > 0 ? Math.max(5, Math.min(720, raw)) : 0;
+    state.config.durationMinutes = val;
+    state.expiresAt = val > 0 ? Date.now() + val * 60_000 : null;
+  }
   state.updatedAt = Date.now();
   return { ok: true };
 }
@@ -583,6 +637,7 @@ function beginNewHand(state: RoomState, rng: () => number): EngineResult {
 
   state.handNumber += 1;
   state.street = 'PREFLOP';
+  state.autoDealAt = null;
   state.deck = shuffleDeck(createDeck(), rng);
   state.communityCards = [];
   state.riggedCommunityQueue = [];
@@ -965,13 +1020,20 @@ function processBustDeaths(state: RoomState): void {
   const alive = occupied.filter(canContinue);
   const humans = occupied.filter((p) => !p.isBot);
   const aliveHumans = humans.filter(canContinue);
+  const isTimedOpen =
+    state.config.durationMinutes > 0 && state.expiresAt !== null && now < state.expiresAt;
 
-  if (alive.length < 2 || (humans.length > 0 && aliveHumans.length === 0)) {
+  if (humans.length > 0 && aliveHumans.length === 0) {
     state.street = 'GAME_OVER';
     state.currentTurnSeatIndex = null;
-    if (humans.length > 0 && aliveHumans.length === 0) {
-      state.gameOverReason = '所有筹码与身体部位均已耗尽，游戏结束';
-    } else if (alive.length === 1) {
+    state.autoDealAt = null;
+    state.gameOverReason = '所有筹码与身体部位均已耗尽，游戏结束';
+    appendLog(state, state.gameOverReason, now);
+  } else if (alive.length < 2 && !isTimedOpen) {
+    state.street = 'GAME_OVER';
+    state.currentTurnSeatIndex = null;
+    state.autoDealAt = null;
+    if (alive.length === 1) {
       state.gameOverReason = `${seatLabel(alive[0].seatIndex)} ${alive[0].name} 成为最后幸存者，赢得整场胜利！`;
     } else {
       state.gameOverReason = '所有玩家均已耗尽筹码与部位，游戏结束';
@@ -1170,7 +1232,6 @@ export function startCheatSwap(
   if (player.dead) return { ok: false, error: '已阵亡，无法操作' };
   if (player.folded) return { ok: false, error: '弃牌后无法换牌' };
   if (player.holeCards.length < 2) return { ok: false, error: '尚无完整手牌' };
-  if (player.cheatedThisStreet) return { ok: false, error: '本回合已经动过手脚，别太贪心' };
   if (player.activeSwapSession || player.activeBribeSession) {
     return { ok: false, error: '当前已有进行中的 QTE' };
   }
@@ -1179,7 +1240,6 @@ export function startCheatSwap(
 
   const count = Math.min(SWAP_CANDIDATE_COUNT, state.deck.length);
   const candidates = shuffleDeck(state.deck, rng).slice(0, count);
-  const holdPose = getHoldPose(player.bodyParts);
   const difficulty = getQteDifficulty(player.bodyParts);
 
   const session = {
@@ -1192,7 +1252,6 @@ export function startCheatSwap(
 
   player.activeSwapSession = session;
   player.unpunishedCheatCount += 1;
-  player.cheatedThisStreet = true;
   state.updatedAt = Date.now();
 
   const twitch = getCheatTwitchProfile(player.bodyParts);
@@ -1488,6 +1547,10 @@ export function resetGame(state: RoomState, requesterId: string): EngineResult {
   state.street = 'WAITING';
   state.gameOverReason = null;
   state.handNumber = 0;
+  state.autoDealAt = null;
+  if (state.config.durationMinutes > 0) {
+    state.expiresAt = Date.now() + state.config.durationMinutes * 60_000;
+  }
   state.dealerSeatIndex = -1;
   state.smallBlindSeatIndex = -1;
   state.bigBlindSeatIndex = -1;
@@ -1881,5 +1944,7 @@ export function buildClientView(state: RoomState, viewerPlayerId: string): Clien
     gameOverReason: state.gameOverReason,
     logs: state.logs.slice(-25),
     updatedAt: state.updatedAt,
+    expiresAt: state.expiresAt,
+    autoDealAt: state.autoDealAt,
   };
 }

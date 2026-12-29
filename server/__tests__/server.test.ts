@@ -407,4 +407,89 @@ describe('WebSocket authoritative poker server', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('auto-starts timed room, auto-deals next hand after showdown pause, stays open when one leaves, and closes on expiry', async () => {
+    srv = createPokerServer({
+      port: 0,
+      host: '127.0.0.1',
+      botDelayMinMs: 20,
+      botDelayMaxMs: 40,
+      autoDealWaitMs: 60,
+      autoNextHandMs: 80,
+      statsFilePath: null,
+    });
+    const addr = await srv.listen();
+    const port = typeof addr === 'object' && addr ? addr.port : 3001;
+
+    const c1 = await openClient(port);
+    const c2 = await openClient(port);
+
+    try {
+      const id1P = c1.waitFor((m) => m.type === 'IDENTITY', 'c1 ID');
+      c1.send({
+        type: 'CREATE_ROOM',
+        name: 'TimedHost',
+        config: { startingChips: 1000, durationMinutes: 60, autoDeal: true },
+      });
+      const { roomCode } = await id1P;
+
+      const id2P = c2.waitFor((m) => m.type === 'IDENTITY', 'c2 ID');
+      c2.send({ type: 'JOIN_ROOM', roomCode, name: 'TimedGuest' });
+      await id2P;
+
+      // Sit down WITHOUT readying or clicking START_GAME -> should auto-start hand #1!
+      c1.send({ type: 'SIT_DOWN', seatIndex: 0 });
+      c2.send({ type: 'SIT_DOWN', seatIndex: 1 });
+
+      const hand1 = await c1.waitFor(
+        (m) => m.type === 'ROOM_STATE' && m.view.handNumber === 1 && m.view.street === 'PREFLOP',
+        'auto-started hand 1 PREFLOP',
+        3000
+      );
+      expect(hand1.view.expiresAt).toBeGreaterThan(Date.now());
+
+      // Fold hand #1 -> SHOWDOWN -> server auto-deals hand #2 without NEXT_HAND!
+      const folder1 = hand1.view.currentTurnSeatIndex === 0 ? c1 : c2;
+      folder1.send({ type: 'BET_ACTION', action: 'FOLD' });
+      await c1.waitFor(
+        (m) => m.type === 'ROOM_STATE' && m.view.handNumber === 1 && m.view.street === 'SHOWDOWN',
+        'hand 1 showdown',
+        3000
+      );
+
+      const hand2 = await c1.waitFor(
+        (m) => m.type === 'ROOM_STATE' && m.view.handNumber === 2 && m.view.street === 'PREFLOP',
+        'auto-dealt hand 2 PREFLOP',
+        3000
+      );
+      expect(hand2.view.handNumber).toBe(2);
+
+      // Guest leaves during hand #2 -> unexpired timed room returns to WAITING (not GAME_OVER)
+      c2.send({ type: 'LEAVE_ROOM' });
+      await c1.waitFor(
+        (m) =>
+          m.type === 'ROOM_STATE' &&
+          m.view.handNumber === 2 &&
+          m.view.seats[1] === null &&
+          m.view.street === 'WAITING',
+        'unexpired timed room stays open in WAITING',
+        3000
+      );
+
+      // Force expiry and trigger state check via TOGGLE_READY -> room closes cleanly into GAME_OVER
+      const roomEntry = srv.rooms.get(roomCode);
+      expect(roomEntry).toBeTruthy();
+      roomEntry!.state.expiresAt = Date.now() - 10;
+      c1.send({ type: 'TOGGLE_READY', ready: true });
+      const closed = await c1.waitFor(
+        (m) => m.type === 'ROOM_STATE' && m.view.street === 'GAME_OVER',
+        'expired room closed to GAME_OVER',
+        3000
+      );
+      expect(closed.view.gameOverReason).toContain('时间已到');
+    } finally {
+      await c1.close();
+      await c2.close();
+    }
+  });
 });

@@ -129,6 +129,7 @@ export class PokerTableScene {
 
   private currentView: ClientRoomView | null = null;
   private selfSeatIndex: number | null = null;
+  private isPortrait = false;
   private targetYaw = 0; // radians, left/right look when seated
   private smoothYaw = 0;
   private overviewOrbitYaw = 0;
@@ -157,13 +158,16 @@ export class PokerTableScene {
     const h = Math.max(1, container.clientHeight);
     this.camera = new THREE.PerspectiveCamera(58, w / h, 0.08, 45);
 
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    this.renderer.setSize(w, h);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    const { renderer, shadowsEnabled } = this.createSafeRenderer();
+    this.renderer = renderer;
+    this.renderer.shadowMap.enabled = shadowsEnabled;
+    if (shadowsEnabled) {
+      this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    }
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
+    this.renderer.domElement.addEventListener('webglcontextlost', this.onContextLost, false);
+    this.updateCameraAndRendererSize();
     container.appendChild(this.renderer.domElement);
 
     // Attach first-person rig to camera
@@ -1049,13 +1053,7 @@ export class PokerTableScene {
       selfSeat.visionState !== 'blind'
     ) {
       this.fpRig.visible = true;
-      if (selfSeat.visionState === 'left_only') {
-        this.fpRig.position.x = -0.06;
-      } else if (selfSeat.visionState === 'right_only') {
-        this.fpRig.position.x = 0.06;
-      } else {
-        this.fpRig.position.x = 0;
-      }
+      this.applyFpRigTransform(selfSeat.visionState);
       if (this.fpLastPose !== selfSeat.holdPose || this.fpLimbGroup.children.length === 0) {
         this.fpLastPose = selfSeat.holdPose;
         this.rebuildFpLimb(selfSeat.holdPose);
@@ -1418,13 +1416,65 @@ export class PokerTableScene {
     this.heldKeys.delete(e.key.toLowerCase());
   };
 
-  private onResize = (): void => {
-    if (this.disposed) return;
+  private createSafeRenderer(): { renderer: THREE.WebGLRenderer; shadowsEnabled: boolean } {
+    try {
+      const renderer = new THREE.WebGLRenderer({
+        antialias: true,
+        powerPreference: 'default',
+        failIfMajorPerformanceCaveat: false,
+      });
+      return { renderer, shadowsEnabled: true };
+    } catch {
+      const renderer = new THREE.WebGLRenderer({
+        antialias: false,
+        powerPreference: 'low-power',
+        failIfMajorPerformanceCaveat: false,
+        precision: 'mediump',
+      });
+      return { renderer, shadowsEnabled: false };
+    }
+  }
+
+  private applyFpRigTransform(visionState: ClientSeatView['visionState']): void {
+    const baseX = visionState === 'left_only' ? -0.06 : visionState === 'right_only' ? 0.06 : 0;
+    if (this.isPortrait) {
+      this.fpRig.position.set(baseX * 0.38, 0.04, -0.14);
+    } else {
+      this.fpRig.position.set(baseX, 0, 0);
+    }
+  }
+
+  private updateCameraAndRendererSize(): void {
     const w = Math.max(1, this.container.clientWidth);
     const h = Math.max(1, this.container.clientHeight);
-    this.camera.aspect = w / h;
-    this.camera.updateProjectionMatrix();
+    const aspect = w / h;
+    this.isPortrait = aspect < 0.85;
+    const maxDim = Math.max(w, h);
+    const safeDpr = Math.max(0.75, Math.min(Math.min(window.devicePixelRatio || 1, 2), 3600 / maxDim));
+    this.renderer.setPixelRatio(safeDpr);
     this.renderer.setSize(w, h);
+
+    let fov = 58;
+    if (aspect > 1.95) {
+      fov = Math.max(48, Math.min(58, 58 - (aspect - 1.95) * 14));
+    } else if (aspect < 0.85) {
+      fov = Math.min(82, 58 + (0.85 - aspect) * 62);
+    }
+    this.camera.fov = fov;
+    this.camera.aspect = aspect;
+    this.camera.updateProjectionMatrix();
+
+    const selfSeat = this.selfSeatIndex !== null ? this.currentView?.seats[this.selfSeatIndex] : null;
+    this.applyFpRigTransform(selfSeat?.visionState ?? 'normal');
+  }
+
+  private onContextLost = (e: Event): void => {
+    e.preventDefault();
+  };
+
+  private onResize = (): void => {
+    if (this.disposed) return;
+    this.updateCameraAndRendererSize();
   };
 
   private bindEvents(): void {
@@ -1437,6 +1487,7 @@ export class PokerTableScene {
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
     window.addEventListener('resize', this.onResize);
+    window.addEventListener('orientationchange', this.onResize);
   }
 
   private animate = (): void => {
@@ -1641,11 +1692,13 @@ export class PokerTableScene {
     cancelAnimationFrame(this.rafId);
     const dom = this.renderer.domElement;
     dom.removeEventListener('pointerdown', this.onPointerDown);
+    dom.removeEventListener('webglcontextlost', this.onContextLost, false);
     window.removeEventListener('pointermove', this.onPointerMove);
     window.removeEventListener('pointerup', this.onPointerUp);
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
     window.removeEventListener('resize', this.onResize);
+    window.removeEventListener('orientationchange', this.onResize);
 
     for (const fc of this.flyingChips) {
       this.scene.remove(fc.mesh);
