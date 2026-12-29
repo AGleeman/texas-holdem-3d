@@ -33,6 +33,8 @@ export type BetActionType = 'FOLD' | 'CHECK' | 'CALL' | 'RAISE' | 'ALL_IN';
 
 export type BribeRewardType = 'SPECIFY_DEAL' | 'DEAL_FAVOR' | 'PEEK';
 
+export type AiCatchLevel = 'low' | 'medium' | 'high';
+
 export interface HandEvaluation {
   /** 9=皇家同花顺, 8=同花顺, 7=四条, 6=葫芦, 5=同花, 4=顺子, 3=三条, 2=两对, 1=一对, 0=高牌 */
   category: number;
@@ -99,6 +101,10 @@ export interface RoomConfig {
   turnTimeoutSeconds: number;
   /** Server-hosted permanent room: never auto-closes or disappears when empty */
   persistent: boolean;
+  /** AI bot cheat detection sensitivity */
+  aiCatchLevel: AiCatchLevel;
+  /** Max fraction of base startingChips that can be carried into a game (0..1) */
+  maxCarryoverRatio: number;
 }
 
 export interface SeatPlayer {
@@ -109,6 +115,8 @@ export interface SeatPlayer {
   connected: boolean;
   ready: boolean;
   chips: number;
+  baseStartingChips: number;
+  carryoverChips: number;
   initialChips: number;
   exchangedChips: number;
   dead: boolean;
@@ -238,6 +246,8 @@ export interface ClientSeatView {
   connected: boolean;
   ready: boolean;
   chips: number;
+  baseStartingChips: number;
+  carryoverChips: number;
   initialChips: number;
   exchangedChips: number;
   netProfit: number;

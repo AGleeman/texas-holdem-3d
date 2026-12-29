@@ -23,6 +23,7 @@ function createEmptyPlayerStats(playerId, name = '玩家') {
     cheatsCaught: 0,
     objectionsWon: 0,
     beheadings: 0,
+    carryoverChips: 0,
     lastPlayedAt: Date.now(),
     recentSessions: [],
   };
@@ -163,20 +164,42 @@ export function createStatsStore(filePath = null) {
       if (changed) saveToDisk();
     },
 
-    recordSessionEnd(playerId, seat, roomCode, handNumber) {
+    recordSessionEnd(playerId, seat, roomCode, handNumber, maxCarryoverRatio = 0.5) {
       if (!seat || seat.isBot) return;
-      const buyIn = (seat.initialChips || 0) + (seat.exchangedChips || 0);
+      const baseBuyIn = Number(seat.baseStartingChips ?? seat.initialChips ?? 0);
+      const exchanged = Number(seat.exchangedChips || 0);
+      const carriedIn = Math.max(0, Math.floor(Number(seat.carryoverChips || 0)));
+      const buyIn = Number(seat.initialChips || 0) + exchanged;
       const netProfit = (seat.chips || 0) - buyIn;
+      const ratio = Number.isFinite(Number(maxCarryoverRatio))
+        ? Math.max(0, Math.min(1, Number(maxCarryoverRatio)))
+        : 0.5;
+      const cap = Math.max(0, Math.floor(baseBuyIn * ratio));
+      const rawKept =
+        netProfit >= 0
+          ? carriedIn + Math.floor(netProfit * 0.5)
+          : Math.max(0, carriedIn + netProfit);
+      const bankAmount = Math.max(0, Math.min(cap, rawKept));
       const playedHands =
         seat.handsParticipated !== undefined
           ? Number(seat.handsParticipated || 0)
           : Number(handNumber || 0);
-      // Avoid polluting history with empty zero-hand entries/exits
-      if (playedHands <= 0 && netProfit === 0 && (seat.exchangedChips || 0) === 0) {
+      // Avoid polluting history with empty zero-hand entries/exits; still refund carried-in chips
+      if (playedHands <= 0 && netProfit === 0 && exchanged === 0) {
+        if (carriedIn > 0) {
+          const entry = getOrCreate(playerId, seat.name);
+          if (entry) {
+            entry.carryoverChips = Math.max(0, Math.floor(Number(entry.carryoverChips || 0))) + carriedIn;
+            saveToDisk();
+          }
+        }
         return;
       }
       const entry = getOrCreate(playerId, seat.name);
       if (!entry) return;
+
+      const prevBank = Math.max(0, Math.floor(Number(entry.carryoverChips || 0)));
+      entry.carryoverChips = cap > 0 ? Math.min(cap, prevBank + bankAmount) : prevBank;
 
       let outcome = 'escaped';
       if (seat.beheaded) {
@@ -215,6 +238,32 @@ export function createStatsStore(filePath = null) {
       return players.get(id) ?? null;
     },
 
+    consumeCarryoverChips(playerId, maxAmount = Infinity) {
+      const id = normalizeId(playerId);
+      if (!id) return 0;
+      const entry = players.get(id);
+      if (!entry) return 0;
+      const available = Math.max(0, Math.floor(Number(entry.carryoverChips || 0)));
+      const cap = Number.isFinite(Number(maxAmount))
+        ? Math.max(0, Math.floor(Number(maxAmount)))
+        : available;
+      const take = Math.min(available, cap);
+      if (take > 0) {
+        entry.carryoverChips = available - take;
+        saveToDisk();
+      }
+      return take;
+    },
+
+    refundCarryoverChips(playerId, amount) {
+      const safe = Math.max(0, Math.floor(Number(amount) || 0));
+      if (safe <= 0) return;
+      const entry = getOrCreate(playerId);
+      if (!entry) return;
+      entry.carryoverChips = Math.max(0, Math.floor(Number(entry.carryoverChips || 0))) + safe;
+      saveToDisk();
+    },
+
     mergeAccounts(sourceId, targetId) {
       const srcId = normalizeId(sourceId);
       const dstId = normalizeId(targetId);
@@ -245,6 +294,9 @@ export function createStatsStore(filePath = null) {
       dst.cheatsCaught += src.cheatsCaught || 0;
       dst.objectionsWon += src.objectionsWon || 0;
       dst.beheadings += src.beheadings || 0;
+      dst.carryoverChips =
+        Math.max(0, Math.floor(Number(dst.carryoverChips || 0))) +
+        Math.max(0, Math.floor(Number(src.carryoverChips || 0)));
       dst.lastPlayedAt = Math.max(dst.lastPlayedAt || 0, src.lastPlayedAt || 0);
 
       const mergedSessions = [

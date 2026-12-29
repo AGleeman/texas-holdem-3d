@@ -858,4 +858,126 @@ describe('WebSocket authoritative poker server', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('banks 50% capped carryover chips across rooms, refunds on 0-hand exit, and propagates aiCatchLevel', async () => {
+    srv = createPokerServer({
+      port: 0,
+      host: '127.0.0.1',
+      botDelayMinMs: 20,
+      botDelayMaxMs: 40,
+      statsFilePath: null,
+    });
+    const addr = await srv.listen();
+    const port = typeof addr === 'object' && addr ? addr.port : 3001;
+
+    const c1 = await openClient(port);
+    const c2 = await openClient(port);
+
+    try {
+      // Create room 1 with startingChips 1000, maxCarryoverRatio 0.5 (cap 500), aiCatchLevel 'high'
+      const id1P = c1.waitFor((m) => m.type === 'IDENTITY', 'c1 ID');
+      c1.send({
+        type: 'CREATE_ROOM',
+        name: 'Winner',
+        playerToken: 'TX-WIN001',
+        config: { startingChips: 1000, aiCatchLevel: 'high', maxCarryoverRatio: 0.5 },
+      });
+      const { roomCode: r1Code } = await id1P;
+
+      const roomsList = await (await fetch(`http://127.0.0.1:${port}/api/rooms`)).json();
+      const r1Summary = roomsList.rooms.find((r: any) => r.roomCode === r1Code);
+      expect(r1Summary.aiCatchLevel).toBe('high');
+      expect(r1Summary.maxCarryoverRatio).toBe(0.5);
+
+      const id2P = c2.waitFor((m) => m.type === 'IDENTITY', 'c2 ID');
+      c2.send({ type: 'JOIN_ROOM', roomCode: r1Code, name: 'Loser', playerToken: 'TX-LOS002' });
+      await id2P;
+
+      c1.send({ type: 'SIT_DOWN', seatIndex: 0 });
+      c2.send({ type: 'SIT_DOWN', seatIndex: 1 });
+      await c1.waitFor(
+        (m) => m.type === 'ROOM_STATE' && Boolean(m.view.seats[0] && m.view.seats[1]),
+        'both seated in r1'
+      );
+
+      c1.send({ type: 'START_GAME', force: true });
+      const pre = await c1.waitFor(
+        (m) => m.type === 'ROOM_STATE' && m.view.street === 'PREFLOP',
+        'r1 PREFLOP'
+      );
+
+      // Have c2 raise 200 and c1 call? No, simpler: make c2 post/raise 200 then fold after re-raise,
+      // OR directly adjust c2's turn: let whoever acts first raise to 200 and c2 fold so c1 wins!
+      if (pre.view.currentTurnSeatIndex === 1) {
+        c2.send({ type: 'BET_ACTION', action: 'RAISE', raiseTo: 200 });
+        await c1.waitFor(
+          (m) => m.type === 'ROOM_STATE' && m.view.currentTurnSeatIndex === 0 && m.view.currentBet === 200,
+          'c2 raised to 200'
+        );
+        c1.send({ type: 'BET_ACTION', action: 'RAISE', raiseTo: 500 });
+        await c2.waitFor(
+          (m) => m.type === 'ROOM_STATE' && m.view.currentTurnSeatIndex === 1 && m.view.currentBet === 500,
+          'c1 reraised to 500'
+        );
+        c2.send({ type: 'BET_ACTION', action: 'FOLD' });
+      } else {
+        c1.send({ type: 'BET_ACTION', action: 'RAISE', raiseTo: 200 });
+        await c2.waitFor(
+          (m) => m.type === 'ROOM_STATE' && m.view.currentTurnSeatIndex === 1 && m.view.currentBet === 200,
+          'c1 raised to 200'
+        );
+        c2.send({ type: 'BET_ACTION', action: 'FOLD' });
+      }
+      await c1.waitFor(
+        (m) => m.type === 'ROOM_STATE' && m.view.street === 'SHOWDOWN',
+        'r1 settled'
+      );
+
+      const left1P = c1.waitFor((m) => m.type === 'LEFT_ROOM', 'c1 left r1');
+      c1.send({ type: 'LEAVE_ROOM' });
+      await left1P;
+
+      const s1 = await (await fetch(`http://127.0.0.1:${port}/api/stats/TX-WIN001`)).json();
+      expect(s1.stats.totalNetProfit).toBeGreaterThan(0);
+      const expectedCarry = Math.min(500, Math.floor(s1.stats.totalNetProfit * 0.5));
+      expect(s1.stats.carryoverChips).toBe(expectedCarry);
+      expect(expectedCarry).toBeGreaterThan(0);
+
+      // Join Room 2 (startingChips 1000, maxCarryoverRatio 0.5) -> sits with 1000 + expectedCarry
+      const id1R2P = c1.waitFor(
+        (m) => m.type === 'IDENTITY' && m.roomCode !== r1Code,
+        'c1 room2 ID'
+      );
+      c1.send({
+        type: 'CREATE_ROOM',
+        name: 'Winner',
+        playerToken: 'TX-WIN001',
+        config: { startingChips: 1000, maxCarryoverRatio: 0.5 },
+      });
+      await id1R2P;
+      c1.send({ type: 'SIT_DOWN', seatIndex: 0 });
+      const r2Seated = await c1.waitFor(
+        (m) => m.type === 'ROOM_STATE' && m.view.roomCode !== r1Code && Boolean(m.view.seats[0]),
+        'c1 seated in r2 with carryover'
+      );
+      expect(r2Seated.view.seats[0].carryoverChips).toBe(expectedCarry);
+      expect(r2Seated.view.seats[0].chips).toBe(1000 + expectedCarry);
+      expect(r2Seated.view.seats[0].netProfit).toBe(0);
+
+      // Account bank should now be 0 while seated
+      const sWhileSeated = await (await fetch(`http://127.0.0.1:${port}/api/stats/TX-WIN001`)).json();
+      expect(sWhileSeated.stats.carryoverChips).toBe(0);
+
+      // Leave Room 2 with 0 hands played -> refunded intact!
+      const left2P = c1.waitFor((m) => m.type === 'LEFT_ROOM', 'c1 left r2');
+      c1.send({ type: 'LEAVE_ROOM' });
+      await left2P;
+
+      const sAfterRefund = await (await fetch(`http://127.0.0.1:${port}/api/stats/TX-WIN001`)).json();
+      expect(sAfterRefund.stats.carryoverChips).toBe(expectedCarry);
+    } finally {
+      await c1.close();
+      await c2.close();
+    }
+  });
 });

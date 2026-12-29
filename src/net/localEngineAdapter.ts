@@ -5,9 +5,12 @@ import {
   buildClientView,
   callObjection,
   closeExpiredRoom,
+  computeCarryoverBank,
   countDealEligiblePlayers,
   createRoomState,
   exchangeBodyPartForChips,
+  findPlayerSeat,
+  getMaxCarryoverChips,
   getOccupiedSeats,
   handleBetAction,
   handleTurnTimeout,
@@ -32,6 +35,26 @@ import {
 } from '../engine/pokerEngine.js';
 import type { BetActionType, BodyPartKey, BribeRewardType, EngineSideEffects, RoomConfig, RoomState } from '../engine/types.js';
 import type { GameTransport, ServerMessage } from './wsClient.js';
+
+const LOCAL_CARRYOVER_KEY = 'holdem_local_carryover_chips';
+
+function loadLocalCarryover(): number {
+  try {
+    const raw = Number(localStorage.getItem(LOCAL_CARRYOVER_KEY) || 0);
+    return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function saveLocalCarryover(amount: number): void {
+  try {
+    const safe = Math.max(0, Math.floor(Number(amount) || 0));
+    localStorage.setItem(LOCAL_CARRYOVER_KEY, String(safe));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 /**
  * Pure in-browser game engine runner so the game can be played and tested locally
@@ -75,8 +98,26 @@ export class LocalGameClient implements GameTransport {
   }
 
   public clearPendingRoom(): void {
+    this.bankLocalCarryover();
     this.clearAllTimers();
     this.state = null;
+  }
+
+  private bankLocalCarryover(): void {
+    if (!this.state) return;
+    const seat = findPlayerSeat(this.state, this.playerId);
+    if (!seat || seat.isBot) return;
+    const played = seat.handsParticipated > 0 || seat.exchangedChips > 0 || seat.chips !== seat.initialChips;
+    if (!played) {
+      if (seat.carryoverChips > 0) {
+        saveLocalCarryover(loadLocalCarryover() + seat.carryoverChips);
+      }
+      return;
+    }
+    const cap = getMaxCarryoverChips(this.state.config);
+    const bank = computeCarryoverBank(seat, this.state.config.maxCarryoverRatio);
+    const prev = loadLocalCarryover();
+    saveLocalCarryover(cap > 0 ? Math.min(cap, prev + bank) : prev);
   }
 
   private emit(msg: ServerMessage): void {
@@ -378,13 +419,18 @@ export class LocalGameClient implements GameTransport {
     const type = String(payload.type || '');
 
     if (type === 'CREATE_ROOM') {
+      this.bankLocalCarryover();
       this.clearAllTimers();
       this.playerId = String(payload.playerToken || 'local-player');
       const name = String(payload.name || '玩家');
       this.state = createRoomState('LOCAL', this.playerId, name, payload.config as Partial<RoomConfig> | undefined);
-      // Seat player at a random seat (#1-#10) for local play
+      // Seat player at a random seat (#1-#10) for local play with capped carried-over chips
+      const avail = loadLocalCarryover();
+      const roomCap = getMaxCarryoverChips(this.state.config);
+      const bonus = Math.min(avail, roomCap);
+      if (bonus > 0) saveLocalCarryover(avail - bonus);
       const randomSeat = Math.floor(Math.random() * 10);
-      sitDown(this.state, this.playerId, randomSeat);
+      sitDown(this.state, this.playerId, randomSeat, bonus);
       this.emit({ type: 'IDENTITY', playerId: this.playerId, roomCode: 'LOCAL' });
       this.emitState();
       this.scheduleRoomExpiry();

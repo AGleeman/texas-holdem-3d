@@ -18,6 +18,7 @@ import {
   createRoomState,
   exchangeBodyPartForChips,
   findPlayerSeat,
+  getMaxCarryoverChips,
   getOccupiedSeats,
   handleBetAction,
   handleTurnTimeout,
@@ -268,6 +269,8 @@ export function createPokerServer(options = {}) {
         turnTimeoutSeconds: entry.state.config.turnTimeoutSeconds,
         persistent: Boolean(entry.state.config.persistent),
         startingChips: entry.state.config.startingChips,
+        aiCatchLevel: entry.state.config.aiCatchLevel || 'medium',
+        maxCarryoverRatio: entry.state.config.maxCarryoverRatio ?? 0.5,
       });
     }
     out.sort((a, b) => {
@@ -305,7 +308,13 @@ export function createPokerServer(options = {}) {
   function recordSeatSessionBeforeExit(room, playerId) {
     const seat = findPlayerSeat(room.state, playerId);
     if (seat && !seat.isBot) {
-      statsStore.recordSessionEnd(playerId, seat, room.state.roomCode, room.state.handNumber);
+      statsStore.recordSessionEnd(
+        playerId,
+        seat,
+        room.state.roomCode,
+        room.state.handNumber,
+        room.state.config.maxCarryoverRatio
+      );
     }
   }
 
@@ -893,9 +902,23 @@ export function createPokerServer(options = {}) {
     let res;
 
     switch (type) {
-      case 'SIT_DOWN':
-        res = sitDown(state, pid, Number(msg.seatIndex));
+      case 'SIT_DOWN': {
+        const seatIdx = Number(msg.seatIndex);
+        const canSit =
+          Boolean(state.members[pid]) &&
+          !findPlayerSeat(state, pid) &&
+          Number.isInteger(seatIdx) &&
+          seatIdx >= 0 &&
+          seatIdx < 10 &&
+          !state.seats[seatIdx];
+        const roomCap = getMaxCarryoverChips(state.config);
+        const bonus = canSit ? statsStore.consumeCarryoverChips(pid, roomCap) : 0;
+        res = sitDown(state, pid, seatIdx, bonus);
+        if (!res.ok && bonus > 0) {
+          statsStore.refundCarryoverChips(pid, bonus);
+        }
         break;
+      }
       case 'STAND_UP':
         res = standUp(state, pid);
         break;
@@ -1217,6 +1240,10 @@ export function createPokerServer(options = {}) {
           adminUpdateConfig(entry.state, parsed.config);
         }
         if (parsed.action === 'reset') {
+          recordHandIfSettled(entry);
+          for (const clientId of entry.clients.keys()) {
+            recordSeatSessionBeforeExit(entry, clientId);
+          }
           clearBotTimer(entry);
           clearTurnTimeout(entry);
           clearAutoDeal(entry);
@@ -1245,6 +1272,10 @@ export function createPokerServer(options = {}) {
       }
 
       if (req.method === 'DELETE') {
+        recordHandIfSettled(entry);
+        for (const clientId of entry.clients.keys()) {
+          recordSeatSessionBeforeExit(entry, clientId);
+        }
         for (const ws of entry.clients.values()) {
           const meta = socketMeta.get(ws);
           if (meta) meta.roomCode = null;

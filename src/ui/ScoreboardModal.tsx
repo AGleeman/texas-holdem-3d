@@ -101,6 +101,9 @@ export const ScoreboardModal: React.FC<ScoreboardModalProps> = ({ view, onKickSe
                     </td>
                     <td>
                       {buyIn}
+                      {p.carryoverChips > 0 && (
+                        <small className="buyin-sub"> (带入+{p.carryoverChips})</small>
+                      )}
                       {p.exchangedChips > 0 && (
                         <small className="buyin-sub"> (洗切+{p.exchangedChips})</small>
                       )}

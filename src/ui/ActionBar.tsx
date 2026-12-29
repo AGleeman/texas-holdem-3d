@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import type { BetActionType, ClientRoomView, RoomConfig } from '../engine/types.js';
+import type { AiCatchLevel, BetActionType, ClientRoomView, RoomConfig } from '../engine/types.js';
 import { Card2D } from './Card2D.js';
 
 interface ActionBarProps {
@@ -625,6 +625,33 @@ export const ActionBar: React.FC<ActionBarProps> = ({
                 {[15, 20, 30, 45, 60, 90].map((v) => (
                   <option key={v} value={String(v)}>{v} 秒</option>
                 ))}
+              </select>
+            </label>
+            <label>
+              AI 抓出千等级
+              <select
+                value={view.config.aiCatchLevel || 'medium'}
+                onChange={(e) =>
+                  onUpdateConfig({ aiCatchLevel: e.target.value as AiCatchLevel })
+                }
+              >
+                <option value="low">低等级</option>
+                <option value="medium">中等级</option>
+                <option value="high">高等级</option>
+              </select>
+            </label>
+            <label>
+              带入赢余上限
+              <select
+                value={String(view.config.maxCarryoverRatio ?? 0.5)}
+                onChange={(e) =>
+                  onUpdateConfig({ maxCarryoverRatio: Number(e.target.value) })
+                }
+              >
+                <option value="0">禁止带入</option>
+                <option value="0.25">最多 25%</option>
+                <option value="0.5">最多 50%</option>
+                <option value="1">最多 100%</option>
               </select>
             </label>
           </div>

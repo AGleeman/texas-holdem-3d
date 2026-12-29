@@ -1,5 +1,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import type { RoomConfig } from '../engine/types.js';
+import type { AiCatchLevel, RoomConfig } from '../engine/types.js';
+
+const AI_CATCH_LABELS: Record<AiCatchLevel, string> = {
+  low: '低等级',
+  medium: '中等级',
+  high: '高等级',
+};
 
 interface AdminRoomItem {
   roomCode: string;
@@ -69,6 +75,8 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
   const [createPersistent, setCreatePersistent] = useState(true);
   const [createAutoDeal, setCreateAutoDeal] = useState(true);
   const [createAllowCheat, setCreateAllowCheat] = useState(true);
+  const [createAiCatch, setCreateAiCatch] = useState<AiCatchLevel>('medium');
+  const [createCarryCap, setCreateCarryCap] = useState('0.5');
 
   const authHeaders = useCallback(
     (tok: string = token): Record<string, string> => ({
@@ -249,6 +257,8 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
             persistent: createPersistent,
             autoDeal: createAutoDeal,
             allowCheating: createAllowCheat,
+            aiCatchLevel: createAiCatch,
+            maxCarryoverRatio: Number(createCarryCap),
           },
         }),
       });
@@ -372,6 +382,10 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                           {' · '}{r.config.turnTimeoutSeconds > 0 ? `出牌限 ${r.config.turnTimeoutSeconds}s` : '出牌不限时'}
                           {' · '}{r.config.autoDeal ? '满2人自动开局' : '手动开局'}
                           {' · '}{r.config.allowCheating ? '允许出千' : '禁用出千'}
+                          {' · '}AI抓千 {AI_CATCH_LABELS[r.config.aiCatchLevel || 'medium']}
+                          {' · '}{(r.config.maxCarryoverRatio ?? 0.5) > 0
+                            ? `带入上限 ${Math.round((r.config.maxCarryoverRatio ?? 0.5) * 100)}%`
+                            : '禁止带入'}
                           {' · '}{r.config.durationMinutes > 0 ? `限时 ${r.config.durationMinutes}分` : '不限时'}
                         </div>
 
@@ -496,6 +510,39 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                                   onChange={(e) => setEditDraft((d) => ({ ...d, durationMinutes: Number(e.target.value) }))}
                                 />
                               </label>
+                              <label>
+                                AI 抓出千等级
+                                <select
+                                  value={editDraft.aiCatchLevel || 'medium'}
+                                  onChange={(e) =>
+                                    setEditDraft((d) => ({
+                                      ...d,
+                                      aiCatchLevel: e.target.value as AiCatchLevel,
+                                    }))
+                                  }
+                                >
+                                  <option value="low">低等级</option>
+                                  <option value="medium">中等级</option>
+                                  <option value="high">高等级</option>
+                                </select>
+                              </label>
+                              <label>
+                                带入赢余上限
+                                <select
+                                  value={String(editDraft.maxCarryoverRatio ?? 0.5)}
+                                  onChange={(e) =>
+                                    setEditDraft((d) => ({
+                                      ...d,
+                                      maxCarryoverRatio: Number(e.target.value),
+                                    }))
+                                  }
+                                >
+                                  <option value="0">禁止带入</option>
+                                  <option value="0.25">最多 25%</option>
+                                  <option value="0.5">最多 50%</option>
+                                  <option value="1">最多 100%</option>
+                                </select>
+                              </label>
                             </div>
                             <div className="admin-checks-row">
                               <label className="check-label">
@@ -590,6 +637,23 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                 <label>
                   预置 AI 数量（0–4）
                   <input type="number" min={0} max={4} value={createBotCount} onChange={(e) => setCreateBotCount(e.target.value)} />
+                </label>
+                <label>
+                  AI 抓出千等级
+                  <select value={createAiCatch} onChange={(e) => setCreateAiCatch(e.target.value as AiCatchLevel)}>
+                    <option value="low">低等级</option>
+                    <option value="medium">中等级</option>
+                    <option value="high">高等级</option>
+                  </select>
+                </label>
+                <label>
+                  带入赢余上限
+                  <select value={createCarryCap} onChange={(e) => setCreateCarryCap(e.target.value)}>
+                    <option value="0">禁止带入</option>
+                    <option value="0.25">最多 25%</option>
+                    <option value="0.5">最多 50%</option>
+                    <option value="1">最多 100%</option>
+                  </select>
                 </label>
               </div>
               <div className="admin-checks-row">

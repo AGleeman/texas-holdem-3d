@@ -17,13 +17,17 @@ import {
   loseNextBodyPart,
 } from '../bodyParts.js';
 import { createDeck, evaluateBestHand, compareHands } from '../pokerEval.js';
+import { getAiCatchProbability, maybeBotCheatOrObject } from '../botAi.js';
 import {
   addBot,
+  adminUpdateConfig,
   buildClientView,
   buildSidePots,
   callObjection,
+  computeCarryoverBank,
   createRoomState,
   exchangeBodyPartForChips,
+  getMaxCarryoverChips,
   handleBetAction,
   handleTurnTimeout,
   joinRoom,
@@ -42,6 +46,7 @@ import {
   startGame,
   startNextHand,
   toggleReady,
+  updateConfig,
 } from '../pokerEngine.js';
 import type { Card } from '../types.js';
 
@@ -658,5 +663,50 @@ describe('pokerEngine lifecycle, dealing-only bribe, objection, and beheading', 
     expect(st.lastShowdown?.winners[0].amount).toBe(potBeforeExit);
     expect(st.seats[0]!.chips).toBe(p1ChipsBefore + potBeforeExit);
     expect(st.pot).toBe(0);
+  });
+
+  it('scales AI cheat-detection probability strictly low < medium < high', () => {
+    expect(getAiCatchProbability('low', 1)).toBeLessThan(getAiCatchProbability('medium', 1));
+    expect(getAiCatchProbability('medium', 1)).toBeLessThan(getAiCatchProbability('high', 1));
+    expect(getAiCatchProbability('high', 3)).toBeGreaterThan(getAiCatchProbability('high', 1));
+
+    const st = createRoomState('AICL', 'p1', 'Host', { aiCatchLevel: 'low' });
+    sitDown(st, 'p1', 0);
+    addBot(st, 'p1');
+    toggleReady(st, 'p1', true);
+    startGame(st, 'p1');
+    st.seats[0]!.unpunishedCheatCount = 1;
+
+    // rng=0.25 fails low (~0.06) and medium (~0.16), succeeds high (~0.34)!
+    expect(maybeBotCheatOrObject(st, 1, () => 0.25)).toBeNull();
+    adminUpdateConfig(st, { aiCatchLevel: 'medium' });
+    expect(maybeBotCheatOrObject(st, 1, () => 0.25)).toBeNull();
+    adminUpdateConfig(st, { aiCatchLevel: 'high' });
+    expect(maybeBotCheatOrObject(st, 1, () => 0.25)?.targetSeatIndex).toBe(0);
+  });
+
+  it('applies 50% partial carryover with configurable hard cap to prevent snowballing', () => {
+    const st = createRoomState('CRRY', 'p1', 'Host', {
+      startingChips: 1000,
+      maxCarryoverRatio: 0.5,
+    });
+    expect(getMaxCarryoverChips(st.config)).toBe(500);
+    // Attempting to sit with +1200 bonus is strictly capped at +500
+    expect(sitDown(st, 'p1', 0, 1200).ok).toBe(true);
+    expect(st.seats[0]!.carryoverChips).toBe(500);
+    expect(st.seats[0]!.chips).toBe(1500);
+
+    // Massive +3000 profit still caps banked carryover at 50% of base startingChips (500)
+    st.seats[0]!.chips = 4500;
+    expect(computeCarryoverBank(st.seats[0]!, 0.5)).toBe(500);
+    // On resetGame with 100% cap and +200 new win starting from 0 carryover: 50% of 200 = +100
+    expect(updateConfig(st, 'p1', { maxCarryoverRatio: 1 }).ok).toBe(true);
+    st.seats[0]!.carryoverChips = 0;
+    st.seats[0]!.initialChips = 1000;
+    st.seats[0]!.chips = 1200;
+    expect(resetGame(st, 'p1').ok).toBe(true);
+    expect(st.seats[0]!.carryoverChips).toBe(100);
+    expect(st.seats[0]!.chips).toBe(1100);
+    expect(buildClientView(st, 'p1').seats[0]!.netProfit).toBe(0);
   });
 });

@@ -40,10 +40,12 @@ import type {
   SeatPlayer,
   ShowdownSummary,
   ShowdownWinner,
+  AiCatchLevel,
 } from './types.js';
 
 export const MAX_SEATS = 10;
 export const SWAP_CANDIDATE_COUNT = 12;
+export const CARRYOVER_PROFIT_RATE = 0.5;
 
 export const DEFAULT_ROOM_CONFIG: RoomConfig = {
   roomName: '',
@@ -56,7 +58,43 @@ export const DEFAULT_ROOM_CONFIG: RoomConfig = {
   autoDeal: false,
   turnTimeoutSeconds: 0,
   persistent: false,
+  aiCatchLevel: 'medium',
+  maxCarryoverRatio: 0.5,
 };
+
+function normalizeAiCatchLevel(raw: unknown): AiCatchLevel {
+  if (raw === 'low' || raw === 'medium' || raw === 'high') return raw;
+  return 'medium';
+}
+
+function normalizeMaxCarryoverRatio(raw: unknown): number {
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return 0.5;
+  return Math.max(0, Math.min(1, Number(num.toFixed(2))));
+}
+
+export function getMaxCarryoverChips(
+  config: Pick<RoomConfig, 'startingChips' | 'maxCarryoverRatio'>
+): number {
+  const base = Math.max(0, Math.floor(Number(config.startingChips) || 0));
+  return Math.max(0, Math.floor(base * normalizeMaxCarryoverRatio(config.maxCarryoverRatio)));
+}
+
+export function computeCarryoverBank(
+  seat: Pick<SeatPlayer, 'chips' | 'baseStartingChips' | 'initialChips' | 'exchangedChips' | 'carryoverChips'>,
+  maxCarryoverRatio = 0.5
+): number {
+  const baseBuyIn = seat.baseStartingChips ?? seat.initialChips ?? 0;
+  const exchanged = seat.exchangedChips || 0;
+  const carriedIn = Math.max(0, Math.floor(seat.carryoverChips || 0));
+  const netProfit = (seat.chips || 0) - ((seat.initialChips || baseBuyIn) + exchanged);
+  const rawKept =
+    netProfit >= 0
+      ? carriedIn + Math.floor(netProfit * CARRYOVER_PROFIT_RATE)
+      : Math.max(0, carriedIn + netProfit);
+  const cap = Math.max(0, Math.floor(baseBuyIn * normalizeMaxCarryoverRatio(maxCarryoverRatio)));
+  return Math.max(0, Math.min(cap, rawKept));
+}
 
 let seqCounter = 1;
 function makeId(prefix: string): string {
@@ -115,6 +153,11 @@ export function createRoomState(
   const cleanHostName = sanitizeName(hostName);
   const roomName = sanitizeRoomName(partialConfig?.roomName, cleanHostName);
   const persistent = Boolean(partialConfig?.persistent ?? DEFAULT_ROOM_CONFIG.persistent);
+  const aiCatchLevel = normalizeAiCatchLevel(partialConfig?.aiCatchLevel);
+  const maxCarryoverRatio =
+    partialConfig?.maxCarryoverRatio !== undefined
+      ? normalizeMaxCarryoverRatio(partialConfig.maxCarryoverRatio)
+      : DEFAULT_ROOM_CONFIG.maxCarryoverRatio;
   const config: RoomConfig = {
     roomName,
     startingChips,
@@ -126,6 +169,8 @@ export function createRoomState(
     autoDeal,
     turnTimeoutSeconds,
     persistent,
+    aiCatchLevel,
+    maxCarryoverRatio,
   };
   const state: RoomState = {
     roomCode,
@@ -337,7 +382,12 @@ export function leaveRoom(state: RoomState, playerId: string): EngineResult {
   return { ok: true };
 }
 
-export function sitDown(state: RoomState, playerId: string, seatIndex: number): EngineResult {
+export function sitDown(
+  state: RoomState,
+  playerId: string,
+  seatIndex: number,
+  carryoverChips = 0
+): EngineResult {
   const member = state.members[playerId];
   if (!member) return { ok: false, error: '未加入房间' };
   const prevSeat = findPlayerSeat(state, playerId);
@@ -351,6 +401,9 @@ export function sitDown(state: RoomState, playerId: string, seatIndex: number): 
     return { ok: false, error: '该座位已有玩家' };
   }
 
+  const roomCap = getMaxCarryoverChips(state.config);
+  const bonus = Math.max(0, Math.min(roomCap, Math.floor(Number(carryoverChips) || 0)));
+  const totalStart = state.config.startingChips + bonus;
   const player: SeatPlayer = {
     seatIndex,
     playerId,
@@ -358,8 +411,10 @@ export function sitDown(state: RoomState, playerId: string, seatIndex: number): 
     isBot: false,
     connected: true,
     ready: false,
-    chips: state.config.startingChips,
-    initialChips: state.config.startingChips,
+    chips: totalStart,
+    baseStartingChips: state.config.startingChips,
+    carryoverChips: bonus,
+    initialChips: totalStart,
     exchangedChips: 0,
     dead: false,
     beheaded: false,
@@ -383,7 +438,14 @@ export function sitDown(state: RoomState, playerId: string, seatIndex: number): 
   };
   state.seats[seatIndex] = player;
   member.seatIndex = seatIndex;
-  appendLog(state, `${member.name} 在 ${seatLabel(seatIndex)} 号位坐下`);
+  if (bonus > 0) {
+    appendLog(
+      state,
+      `${member.name} 在 ${seatLabel(seatIndex)} 号位坐下（带入上局赢余 +${bonus} 筹码，共 ${totalStart}）`
+    );
+  } else {
+    appendLog(state, `${member.name} 在 ${seatLabel(seatIndex)} 号位坐下`);
+  }
   return { ok: true };
 }
 
@@ -498,6 +560,8 @@ export function addBotAsAdmin(state: RoomState, preferredSeat?: number): EngineR
     connected: true,
     ready: true,
     chips: state.config.startingChips,
+    baseStartingChips: state.config.startingChips,
+    carryoverChips: 0,
     initialChips: state.config.startingChips,
     exchangedChips: 0,
     dead: false,
@@ -548,9 +612,13 @@ export function adminUpdateConfig(state: RoomState, partial: Partial<RoomConfig>
         state.config.bigBlind = autoSb * 2;
       }
       if (state.street === 'WAITING') {
+        const cap = getMaxCarryoverChips(state.config);
         for (const s of getOccupiedSeats(state)) {
-          s.chips = val;
-          s.initialChips = val;
+          const carry = s.isBot ? 0 : Math.min(cap, s.carryoverChips || 0);
+          s.baseStartingChips = val;
+          s.carryoverChips = carry;
+          s.chips = val + carry;
+          s.initialChips = val + carry;
           s.exchangedChips = 0;
           s.dead = false;
         }
@@ -573,6 +641,12 @@ export function adminUpdateConfig(state: RoomState, partial: Partial<RoomConfig>
   }
   if (partial.autoDeal !== undefined) {
     state.config.autoDeal = Boolean(partial.autoDeal);
+  }
+  if (partial.aiCatchLevel !== undefined) {
+    state.config.aiCatchLevel = normalizeAiCatchLevel(partial.aiCatchLevel);
+  }
+  if (partial.maxCarryoverRatio !== undefined) {
+    state.config.maxCarryoverRatio = normalizeMaxCarryoverRatio(partial.maxCarryoverRatio);
   }
   if (partial.persistent !== undefined) {
     state.config.persistent = Boolean(partial.persistent);
@@ -621,6 +695,8 @@ export function resetRoomToWaiting(state: RoomState, logText?: string): void {
 
   for (const s of getOccupiedSeats(state)) {
     s.chips = state.config.startingChips;
+    s.baseStartingChips = state.config.startingChips;
+    s.carryoverChips = 0;
     s.initialChips = state.config.startingChips;
     s.exchangedChips = 0;
     s.dead = false;
@@ -666,9 +742,13 @@ export function updateConfig(
         state.config.bigBlind = autoSb * 2;
       }
       if (state.street === 'WAITING') {
+        const cap = getMaxCarryoverChips(state.config);
         for (const s of getOccupiedSeats(state)) {
-          s.chips = val;
-          s.initialChips = val;
+          const carry = s.isBot ? 0 : Math.min(cap, s.carryoverChips || 0);
+          s.baseStartingChips = val;
+          s.carryoverChips = carry;
+          s.chips = val + carry;
+          s.initialChips = val + carry;
           s.exchangedChips = 0;
           s.dead = false;
         }
@@ -691,6 +771,12 @@ export function updateConfig(
   }
   if (partial.autoDeal !== undefined) {
     state.config.autoDeal = Boolean(partial.autoDeal);
+  }
+  if (partial.aiCatchLevel !== undefined) {
+    state.config.aiCatchLevel = normalizeAiCatchLevel(partial.aiCatchLevel);
+  }
+  if (partial.maxCarryoverRatio !== undefined) {
+    state.config.maxCarryoverRatio = normalizeMaxCarryoverRatio(partial.maxCarryoverRatio);
   }
   if (partial.durationMinutes !== undefined) {
     const raw = Math.floor(Number(partial.durationMinutes));
@@ -1779,8 +1865,11 @@ export function resetGame(state: RoomState, requesterId: string): EngineResult {
   state.lastObjection = null;
 
   for (const s of getOccupiedSeats(state)) {
-    s.chips = state.config.startingChips;
-    s.initialChips = state.config.startingChips;
+    const nextCarry = s.isBot ? 0 : computeCarryoverBank(s, state.config.maxCarryoverRatio);
+    s.baseStartingChips = state.config.startingChips;
+    s.carryoverChips = nextCarry;
+    s.chips = state.config.startingChips + nextCarry;
+    s.initialChips = state.config.startingChips + nextCarry;
     s.exchangedChips = 0;
     s.dead = false;
     s.beheaded = false;
@@ -1800,11 +1889,11 @@ export function resetGame(state: RoomState, requesterId: string): EngineResult {
     s.activeSwapSession = null;
     s.activeBribeSession = null;
     s.ready = s.isBot;
-    s.lastActionLabel = s.isBot ? '已准备' : '';
+    s.lastActionLabel = s.isBot ? '已准备' : nextCarry > 0 ? `带入赢余 +${nextCarry}` : '';
     s.handsParticipated = 0;
   }
 
-  appendLog(state, '对局已重置，所有玩家身体部位与筹码已恢复');
+  appendLog(state, '对局已重置，所有玩家身体部位与基础筹码已恢复（赢余按比例封顶带入）');
   return { ok: true };
 }
 
@@ -2111,6 +2200,8 @@ export function buildClientView(state: RoomState, viewerPlayerId: string): Clien
       connected: s.connected,
       ready: s.ready,
       chips: s.chips,
+      baseStartingChips: s.baseStartingChips,
+      carryoverChips: s.carryoverChips,
       initialChips: s.initialChips,
       exchangedChips: s.exchangedChips,
       netProfit: s.chips - (s.initialChips + s.exchangedChips),

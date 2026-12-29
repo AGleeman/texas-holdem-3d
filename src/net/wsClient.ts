@@ -1,4 +1,5 @@
 import type {
+  AiCatchLevel,
   ClientRoomView,
   DealerNodEvent,
   ObjectionResultEvent,
@@ -23,6 +24,8 @@ export interface PublicRoomSummary {
   turnTimeoutSeconds?: number;
   persistent?: boolean;
   startingChips?: number;
+  aiCatchLevel?: AiCatchLevel;
+  maxCarryoverRatio?: number;
 }
 
 export type ServerMessage =

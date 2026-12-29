@@ -24,6 +24,7 @@ interface PlayerCareerStats {
   cheatsCaught: number;
   objectionsWon: number;
   beheadings: number;
+  carryoverChips?: number;
   lastPlayedAt: number;
   recentSessions: RecentSessionItem[];
 }
@@ -359,6 +360,12 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
                   <span className="stat-label">单场最高 / 砍头</span>
                   <strong>+{stats.bestSingleProfit} / {stats.beheadings}</strong>
                 </div>
+                {(stats.carryoverChips ?? 0) > 0 && (
+                  <div className="history-stat-card">
+                    <span className="stat-label">可带入下局筹码</span>
+                    <strong className="gold-text">+{stats.carryoverChips}</strong>
+                  </div>
+                )}
               </div>
 
               <h3 className="history-sub-title">最近对局记录（{stats.recentSessions.length}）</h3>

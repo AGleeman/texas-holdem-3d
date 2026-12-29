@@ -1,5 +1,25 @@
 import { evaluateBestHand } from './pokerEval.js';
-import type { BetActionType, Card, RoomState } from './types.js';
+import type { AiCatchLevel, BetActionType, Card, RoomState } from './types.js';
+
+export const AI_CATCH_LEVEL_LABELS: Record<AiCatchLevel, string> = {
+  low: '低等级',
+  medium: '中等级',
+  high: '高等级',
+};
+
+export function getAiCatchProbability(
+  level: AiCatchLevel | undefined,
+  unpunishedCheatCount: number
+): number {
+  const extra = Math.max(0, Math.floor(unpunishedCheatCount) - 1);
+  if (level === 'low') {
+    return Math.min(0.15, 0.06 + extra * 0.02);
+  }
+  if (level === 'high') {
+    return Math.min(0.72, 0.34 + extra * 0.1);
+  }
+  return Math.min(0.38, 0.16 + extra * 0.05);
+}
 
 function estimatePreflopStrength(holeCards: Card[]): number {
   if (holeCards.length < 2) return 0.3;
@@ -91,9 +111,12 @@ export function maybeBotCheatOrObject(
     const cheaters = state.seats.filter(
       (s): s is NonNullable<typeof s> => s !== null && s.seatIndex !== botSeatIndex && s.unpunishedCheatCount > 0
     );
-    if (cheaters.length > 0 && rng() < 0.12) {
+    if (cheaters.length > 0) {
       const target = cheaters[Math.floor(rng() * cheaters.length)];
-      return { kind: 'OBJECT', targetSeatIndex: target.seatIndex };
+      const prob = getAiCatchProbability(state.config.aiCatchLevel, target.unpunishedCheatCount);
+      if (rng() < prob) {
+        return { kind: 'OBJECT', targetSeatIndex: target.seatIndex };
+      }
     }
   }
 

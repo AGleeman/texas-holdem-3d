@@ -1,9 +1,28 @@
 import React, { useEffect, useState } from 'react';
+import type { AiCatchLevel } from '../engine/types.js';
 import type { PublicRoomSummary } from '../net/wsClient.js';
+
+const AI_CATCH_LABELS: Record<AiCatchLevel, string> = {
+  low: '低等级',
+  medium: '中等级',
+  high: '高等级',
+};
+const AI_CATCH_PRESETS: Array<{ label: string; value: AiCatchLevel }> = [
+  { label: '低等级', value: 'low' },
+  { label: '中等级', value: 'medium' },
+  { label: '高等级', value: 'high' },
+];
+const CARRYOVER_CAP_PRESETS = [
+  { label: '禁止带入', value: 0 },
+  { label: '上限 25%', value: 0.25 },
+  { label: '上限 50%', value: 0.5 },
+  { label: '上限 100%', value: 1 },
+];
 
 interface LobbyScreenProps {
   connected: boolean;
   playerId: string;
+  carryoverChips?: number;
   initialName: string;
   initialRoomCode: string;
   rooms: PublicRoomSummary[];
@@ -20,7 +39,9 @@ interface LobbyScreenProps {
     durationMinutes: number,
     autoDeal: boolean,
     turnTimeoutSeconds: number,
-    roomName: string
+    roomName: string,
+    aiCatchLevel: AiCatchLevel,
+    maxCarryoverRatio: number
   ) => void;
   onCreateRoom: (
     name: string,
@@ -28,7 +49,9 @@ interface LobbyScreenProps {
     durationMinutes: number,
     autoDeal: boolean,
     turnTimeoutSeconds: number,
-    roomName: string
+    roomName: string,
+    aiCatchLevel: AiCatchLevel,
+    maxCarryoverRatio: number
   ) => void;
   onJoinRoom: (roomCode: string, name: string) => void;
   onCopyRoomInvite: (roomCode: string, roomName?: string) => void;
@@ -68,6 +91,7 @@ function formatRoomRemaining(expiresAt?: number | null): string | null {
 export const LobbyScreen: React.FC<LobbyScreenProps> = ({
   connected,
   playerId,
+  carryoverChips = 0,
   initialName,
   initialRoomCode,
   rooms,
@@ -91,6 +115,8 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
   const [durationMinutes, setDurationMinutes] = useState(60);
   const [autoDeal, setAutoDeal] = useState(true);
   const [turnTimeoutSeconds, setTurnTimeoutSeconds] = useState(30);
+  const [aiCatchLevel, setAiCatchLevel] = useState<AiCatchLevel>('medium');
+  const [maxCarryoverRatio, setMaxCarryoverRatio] = useState(0.5);
   const [roomCode, setRoomCode] = useState(initialRoomCode);
   const [editingId, setEditingId] = useState(false);
   const [idDraft, setIdDraft] = useState(playerId);
@@ -142,6 +168,9 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
             <>
               <span className="lobby-id-label">专属 ID（仅自己可见）</span>
               <code className="player-id-code">{playerId}</code>
+              {carryoverChips > 0 && (
+                <span className="carryover-pill">可带入赢余 +{carryoverChips}</span>
+              )}
               <button
                 type="button"
                 className="btn btn-ghost btn-xs"
@@ -287,6 +316,38 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
             </div>
           </div>
 
+          <div className="field-label">
+            AI 抓出千等级
+            <div className="duration-preset-row">
+              {AI_CATCH_PRESETS.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  className={`btn btn-xs ${aiCatchLevel === opt.value ? 'btn-gold' : 'btn-ghost'}`}
+                  onClick={() => setAiCatchLevel(opt.value)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="field-label">
+            上局赢余带入上限（新赢筹码按 50% 折算，防滚雪球）
+            <div className="duration-preset-row">
+              {CARRYOVER_CAP_PRESETS.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  className={`btn btn-xs ${maxCarryoverRatio === opt.value ? 'btn-gold' : 'btn-ghost'}`}
+                  onClick={() => setMaxCarryoverRatio(opt.value)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
           <div className="online-panel">
             <button
               className="btn btn-gold btn-lg"
@@ -298,7 +359,9 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                   durationMinutes,
                   autoDeal,
                   turnTimeoutSeconds,
-                  validRoomName
+                  validRoomName,
+                  aiCatchLevel,
+                  maxCarryoverRatio
                 )
               }
             >
@@ -347,6 +410,11 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                           {r.playerCount}/{r.maxSeats} 人 · 盲注 {r.blinds} · {r.street === 'WAITING' ? '等待中' : `第 ${r.handNumber} 手`}
                           {r.autoDeal && ' · 自动发牌'}
                           {(r.turnTimeoutSeconds ?? 0) > 0 && ` · 限 ${r.turnTimeoutSeconds}秒`}
+                          {` · 抓千:${AI_CATCH_LABELS[r.aiCatchLevel || 'medium']}`}
+                          {r.maxCarryoverRatio !== undefined &&
+                            (r.maxCarryoverRatio > 0
+                              ? ` · 带入≤${Math.round(r.maxCarryoverRatio * 100)}%`
+                              : ' · 禁带入')}
                           {r.persistent && !r.expiresAt
                             ? ' · 不限时常驻'
                             : formatRoomRemaining(r.expiresAt) && ` · ${formatRoomRemaining(r.expiresAt)}`}
@@ -384,7 +452,9 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                 durationMinutes,
                 autoDeal,
                 turnTimeoutSeconds,
-                validRoomName
+                validRoomName,
+                aiCatchLevel,
+                maxCarryoverRatio
               )
             }
           >

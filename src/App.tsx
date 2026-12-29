@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Card, ClientRoomView, ObjectionResultEvent } from './engine/types.js';
+import type { AiCatchLevel, Card, ClientRoomView, ObjectionResultEvent } from './engine/types.js';
 import { BODY_PART_SEQUENCE } from './engine/bodyParts.js';
 import { formatRank } from './engine/pokerEval.js';
 import { PokerTableScene } from './scene/PokerTableScene.js';
@@ -40,6 +40,8 @@ type PendingRoomEntry =
       autoDeal: boolean;
       turnTimeoutSeconds: number;
       roomName: string;
+      aiCatchLevel: AiCatchLevel;
+      maxCarryoverRatio: number;
     }
   | {
       mode: 'create';
@@ -49,6 +51,8 @@ type PendingRoomEntry =
       autoDeal: boolean;
       turnTimeoutSeconds: number;
       roomName: string;
+      aiCatchLevel: AiCatchLevel;
+      maxCarryoverRatio: number;
     }
   | { mode: 'join'; roomCode: string; name: string };
 
@@ -86,6 +90,7 @@ export function App() {
   const [showHistory, setShowHistory] = useState(false);
   const [historyInitialTab, setHistoryInitialTab] = useState<HistoryTab>('profile');
   const [playerId, setPlayerId] = useState(() => getOrCreatePlayerToken());
+  const [carryoverChips, setCarryoverChips] = useState(0);
   const [savedName, setSavedName] = useState(() => loadSavedName());
   const [showRedeemModal, setShowRedeemModal] = useState(false);
   const [showSwapModal, setShowSwapModal] = useState(false);
@@ -271,6 +276,24 @@ export function App() {
   }, [autoSeatPending, view]);
 
   useEffect(() => {
+    if (view || !connected) return;
+    let cancelled = false;
+    fetch(`/api/stats/${encodeURIComponent(playerId)}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { ok?: boolean; stats?: { carryoverChips?: number } | null } | null) => {
+        if (cancelled) return;
+        const val = data?.ok && data.stats ? Number(data.stats.carryoverChips || 0) : 0;
+        setCarryoverChips(Number.isFinite(val) && val > 0 ? Math.floor(val) : 0);
+      })
+      .catch(() => {
+        if (!cancelled) setCarryoverChips(0);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [view, connected, playerId]);
+
+  useEffect(() => {
     if (!view) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
@@ -425,6 +448,8 @@ export function App() {
           autoDeal: entry.autoDeal,
           turnTimeoutSeconds: entry.turnTimeoutSeconds,
           roomName: entry.roomName,
+          aiCatchLevel: entry.aiCatchLevel,
+          maxCarryoverRatio: entry.maxCarryoverRatio,
         },
       });
     } else if (entry.mode === 'create') {
@@ -441,6 +466,8 @@ export function App() {
           autoDeal: entry.autoDeal,
           turnTimeoutSeconds: entry.turnTimeoutSeconds,
           roomName: entry.roomName,
+          aiCatchLevel: entry.aiCatchLevel,
+          maxCarryoverRatio: entry.maxCarryoverRatio,
         },
       });
     } else {
@@ -462,7 +489,9 @@ export function App() {
     durationMinutes: number,
     autoDeal: boolean,
     turnTimeoutSeconds: number,
-    roomName: string
+    roomName: string,
+    aiCatchLevel: AiCatchLevel,
+    maxCarryoverRatio: number
   ) => {
     saveName(name);
     setSavedName(name);
@@ -476,6 +505,8 @@ export function App() {
       autoDeal,
       turnTimeoutSeconds,
       roomName,
+      aiCatchLevel,
+      maxCarryoverRatio,
     });
     setIntroPhase('devil_ask');
   };
@@ -486,7 +517,9 @@ export function App() {
     durationMinutes: number,
     autoDeal: boolean,
     turnTimeoutSeconds: number,
-    roomName: string
+    roomName: string,
+    aiCatchLevel: AiCatchLevel,
+    maxCarryoverRatio: number
   ) => {
     saveName(name);
     setSavedName(name);
@@ -500,6 +533,8 @@ export function App() {
       autoDeal,
       turnTimeoutSeconds,
       roomName,
+      aiCatchLevel,
+      maxCarryoverRatio,
     });
     setIntroPhase('devil_ask');
   };
@@ -604,6 +639,7 @@ export function App() {
         <LobbyScreen
           connected={connected}
           playerId={playerId}
+          carryoverChips={carryoverChips}
           initialName={savedName}
           initialRoomCode={initialRoomFromUrl}
           rooms={rooms}

@@ -18,6 +18,8 @@ export const DEFAULT_PERSISTENT_ROOMS = [
       autoDeal: true,
       turnTimeoutSeconds: 30,
       persistent: true,
+      aiCatchLevel: 'medium',
+      maxCarryoverRatio: 0.5,
     },
     botCount: 0,
   },
