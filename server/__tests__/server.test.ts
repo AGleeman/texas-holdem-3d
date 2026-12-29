@@ -731,17 +731,27 @@ describe('WebSocket authoritative poker server', () => {
       expect(mainRoom.persistent).toBe(true);
       expect(mainRoom.autoDeal).toBe(true);
 
-      // 2. Human joins MAIN, sits, adds 1 AI -> auto-starts -> human exits -> MAIN stays alive in WAITING!
+      // 2. Human joins MAIN, sits, adds 1 AI -> auto-starts -> verify non-host can ALSO add AI in persistent room!
       const idP = c1.waitFor((m) => m.type === 'IDENTITY', 'c1 ID');
       c1.send({ type: 'JOIN_ROOM', roomCode: 'MAIN', name: 'SoloHuman', playerToken: 'TX-SOLO01' });
       await idP;
+      const c2 = await openClient(port);
+      const id2P = c2.waitFor((m) => m.type === 'IDENTITY', 'c2 ID');
+      c2.send({ type: 'JOIN_ROOM', roomCode: 'MAIN', name: 'GuestPlayer', playerToken: 'TX-GUEST2' });
+      await id2P;
+
       c1.send({ type: 'SIT_DOWN', seatIndex: 0 });
-      c1.send({ type: 'ADD_BOT' });
+      // Non-host c2 adds an AI bot in the persistent room to trigger auto-start
+      c2.send({ type: 'ADD_BOT' });
       await c1.waitFor(
         (m) => m.type === 'ROOM_STATE' && m.view.roomCode === 'MAIN' && m.view.street === 'PREFLOP',
-        'MAIN auto-started with human + AI',
+        'MAIN auto-started with human + AI added by non-host',
         3000
       );
+      const c2LeftP = c2.waitFor((m) => m.type === 'LEFT_ROOM', 'c2 LEFT_ROOM');
+      c2.send({ type: 'LEAVE_ROOM' });
+      await c2LeftP;
+      await c2.close();
       const leftP = c1.waitFor((m) => m.type === 'LEFT_ROOM', 'c1 LEFT_ROOM');
       c1.send({ type: 'LEAVE_ROOM' });
       await leftP;

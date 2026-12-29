@@ -45,6 +45,7 @@ export const ActionBar: React.FC<ActionBarProps> = ({
   const seatedPlayers = view.seats.filter((s) => s !== null);
   const alivePlayers = seatedPlayers.filter((s) => !s?.dead);
   const botCount = seatedPlayers.filter((s) => s?.isBot).length;
+  const canManageBots = view.isHost || Boolean(view.config.persistent);
   const eligibleSeated = seatedPlayers.filter((s) => s !== null && !s.dead && s.chips > 0);
   const unreadyHumans = eligibleSeated.filter((s) => s !== null && !s.isBot && !s.ready);
   const [showHostSettings, setShowHostSettings] = useState(false);
@@ -326,6 +327,19 @@ export const ActionBar: React.FC<ActionBarProps> = ({
               </>
             )}
 
+            {canManageBots && !view.isHost && (
+              <>
+                <button className="btn btn-add-ai btn-sm" onClick={onAddBot} disabled={seatedPlayers.length >= 10}>
+                  + 添加 AI
+                </button>
+                {botCount > 0 && (
+                  <button className="btn btn-ghost btn-sm" onClick={onRemoveLastBot}>
+                    - 移除 AI
+                  </button>
+                )}
+              </>
+            )}
+
             {view.isHost && (
               <div className="host-controls">
                 <label className="waiting-chips-select" title="开局前可随时调整所有玩家初始筹码">
@@ -389,7 +403,7 @@ export const ActionBar: React.FC<ActionBarProps> = ({
                 赎回部位 ({redeemCount})
               </button>
             )}
-            {view.isHost && (
+            {canManageBots && (
               <>
                 <button className="btn btn-add-ai btn-sm" onClick={onAddBot} disabled={seatedPlayers.length >= 10}>
                   + 添加 AI

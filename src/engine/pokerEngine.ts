@@ -464,7 +464,10 @@ export function toggleReady(state: RoomState, playerId: string, ready?: boolean)
 const BOT_NAMES = ['小王', '小张', '小江', '小姚', '小林', '小李', '小赵', '小邓', '小胡', '小习'];
 
 export function addBot(state: RoomState, requesterId: string, preferredSeat?: number): EngineResult {
-  if (requesterId !== state.hostPlayerId) return { ok: false, error: '仅房主可添加机器人' };
+  const canSelfManage = state.config.persistent && Boolean(state.members[requesterId]);
+  if (requesterId !== state.hostPlayerId && !canSelfManage) {
+    return { ok: false, error: '仅房主可添加机器人' };
+  }
   return addBotAsAdmin(state, preferredSeat);
 }
 
@@ -520,7 +523,10 @@ export function addBotAsAdmin(state: RoomState, preferredSeat?: number): EngineR
 }
 
 export function removeBot(state: RoomState, requesterId: string, seatIndex: number): EngineResult {
-  if (requesterId !== state.hostPlayerId) return { ok: false, error: '仅房主可移除机器人' };
+  const canSelfManage = state.config.persistent && Boolean(state.members[requesterId]);
+  if (requesterId !== state.hostPlayerId && !canSelfManage) {
+    return { ok: false, error: '仅房主可移除机器人' };
+  }
   if (isHandInProgress(state) || state.street === 'GAME_OVER') return { ok: false, error: '对局进行中无法移除' };
   const seat = state.seats[seatIndex];
   if (!seat || !seat.isBot) return { ok: false, error: '该座位不是机器人' };
