@@ -553,13 +553,21 @@ export function App() {
     setPendingEntry(null);
   };
 
+  const handleCopyRoomInvite = useCallback(
+    (roomCode: string, roomName?: string) => {
+      const url = `${window.location.origin}${window.location.pathname}?room=${roomCode}`;
+      const label = roomName ? `「${roomName}」` : `房间 ${roomCode}`;
+      navigator.clipboard?.writeText(url).then(
+        () => showToast(`已复制${label}邀请链接`),
+        () => showToast(`邀请链接：${url}`)
+      );
+    },
+    [showToast]
+  );
+
   const handleCopyInvite = () => {
     if (!view || isLocal) return;
-    const url = `${window.location.origin}${window.location.pathname}?room=${view.roomCode}`;
-    navigator.clipboard?.writeText(url).then(
-      () => showToast(`已复制邀请链接：${url}`),
-      () => showToast(`房间号：${view.roomCode}`)
-    );
+    handleCopyRoomInvite(view.roomCode, view.roomName);
   };
 
   const selfSeat = view?.seats.find((s) => s?.isSelf) ?? null;
@@ -567,7 +575,14 @@ export function App() {
 
   const handleRequestLeaveRoom = () => {
     const leavingSeat = selfSeat;
-    if (leavingSeat && leavingSeat.netProfit <= 0) {
+    const actuallyPlayed = Boolean(
+      leavingSeat &&
+        (leavingSeat.handsParticipated > 0 ||
+          leavingSeat.netProfit < 0 ||
+          leavingSeat.exchangedChips > 0 ||
+          leavingSeat.dead)
+    );
+    if (leavingSeat && leavingSeat.netProfit <= 0 && actuallyPlayed) {
       setDevilExitData({
         playerName: leavingSeat.name,
         seatNumber: leavingSeat.seatIndex + 1,
@@ -608,6 +623,7 @@ export function App() {
           onStartLocal={handleStartLocal}
           onCreateRoom={handleCreateRoom}
           onJoinRoom={handleJoinRoom}
+          onCopyRoomInvite={handleCopyRoomInvite}
           onRefreshRooms={() => wsClientRef.current?.send({ type: 'LIST_ROOMS' })}
           onOpenRules={() => setShowRules(true)}
         />

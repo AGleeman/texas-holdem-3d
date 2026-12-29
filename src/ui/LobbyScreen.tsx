@@ -31,6 +31,7 @@ interface LobbyScreenProps {
     roomName: string
   ) => void;
   onJoinRoom: (roomCode: string, name: string) => void;
+  onCopyRoomInvite: (roomCode: string, roomName?: string) => void;
   onRefreshRooms: () => void;
   onOpenRules: () => void;
 }
@@ -80,6 +81,7 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
   onStartLocal,
   onCreateRoom,
   onJoinRoom,
+  onCopyRoomInvite,
   onRefreshRooms,
   onOpenRules,
 }) => {
@@ -350,13 +352,22 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                             : formatRoomRemaining(r.expiresAt) && ` · ${formatRoomRemaining(r.expiresAt)}`}
                         </div>
                       </div>
-                      <button
-                        className="btn btn-secondary btn-sm"
-                        disabled={!connected}
-                        onClick={() => onJoinRoom(r.roomCode, validName)}
-                      >
-                        进入
-                      </button>
+                      <div className="room-item-actions">
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => onCopyRoomInvite(r.roomCode, r.roomName)}
+                        >
+                          邀请
+                        </button>
+                        <button
+                          className="btn btn-secondary btn-sm"
+                          disabled={!connected}
+                          onClick={() => onJoinRoom(r.roomCode, validName)}
+                        >
+                          进入
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>

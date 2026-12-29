@@ -379,6 +379,7 @@ export function sitDown(state: RoomState, playerId: string, seatIndex: number): 
     activeSwapSession: null,
     activeBribeSession: null,
     lastActionLabel: isHandInProgress(state) ? '观战待入局' : '',
+    handsParticipated: 0,
   };
   state.seats[seatIndex] = player;
   member.seatIndex = seatIndex;
@@ -517,6 +518,7 @@ export function addBotAsAdmin(state: RoomState, preferredSeat?: number): EngineR
     activeSwapSession: null,
     activeBribeSession: null,
     lastActionLabel: '已准备',
+    handsParticipated: 0,
   };
   appendLog(state, `机器人 ${botName} 加入 ${seatLabel(seatIndex)} 号位`);
   return { ok: true };
@@ -640,6 +642,7 @@ export function resetRoomToWaiting(state: RoomState, logText?: string): void {
     s.activeBribeSession = null;
     s.ready = s.isBot;
     s.lastActionLabel = s.isBot ? '已准备' : '';
+    s.handsParticipated = 0;
   }
 
   state.updatedAt = Date.now();
@@ -877,6 +880,9 @@ function beginNewHand(state: RoomState, rng: () => number): EngineResult {
       const p = state.seats[cursor]!;
       if (!p.folded) {
         p.holeCards.push(state.deck.shift()!);
+        if (round === 0) {
+          p.handsParticipated += 1;
+        }
       }
       cursor = getNextOccupiedSeatIndex(state, cursor, (pl) => !pl.folded);
     }
@@ -1795,6 +1801,7 @@ export function resetGame(state: RoomState, requesterId: string): EngineResult {
     s.activeBribeSession = null;
     s.ready = s.isBot;
     s.lastActionLabel = s.isBot ? '已准备' : '';
+    s.handsParticipated = 0;
   }
 
   appendLog(state, '对局已重置，所有玩家身体部位与筹码已恢复');
@@ -2125,6 +2132,7 @@ export function buildClientView(state: RoomState, viewerPlayerId: string): Clien
       isSmallBlind: s.seatIndex === state.smallBlindSeatIndex,
       isBigBlind: s.seatIndex === state.bigBlindSeatIndex,
       isTurn: s.seatIndex === state.currentTurnSeatIndex,
+      handsParticipated: s.handsParticipated,
     };
   });
 

@@ -167,8 +167,12 @@ export function createStatsStore(filePath = null) {
       if (!seat || seat.isBot) return;
       const buyIn = (seat.initialChips || 0) + (seat.exchangedChips || 0);
       const netProfit = (seat.chips || 0) - buyIn;
-      // Avoid polluting history with empty zero-hand misclicks
-      if (handNumber <= 0 && netProfit === 0 && (seat.exchangedChips || 0) === 0) {
+      const playedHands =
+        seat.handsParticipated !== undefined
+          ? Number(seat.handsParticipated || 0)
+          : Number(handNumber || 0);
+      // Avoid polluting history with empty zero-hand entries/exits
+      if (playedHands <= 0 && netProfit === 0 && (seat.exchangedChips || 0) === 0) {
         return;
       }
       const entry = getOrCreate(playerId, seat.name);
@@ -194,7 +198,7 @@ export function createStatsStore(filePath = null) {
       entry.recentSessions.unshift({
         roomCode: String(roomCode || 'ROOM'),
         endedAt: Date.now(),
-        handsPlayed: Math.max(0, Number(handNumber || 0)),
+        handsPlayed: Math.max(0, playedHands),
         netProfit,
         finalChips: Number(seat.chips || 0),
         outcome,

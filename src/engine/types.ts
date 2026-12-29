@@ -129,6 +129,7 @@ export interface SeatPlayer {
   activeSwapSession: SwapQteSession | null;
   activeBribeSession: BribeQteSession | null;
   lastActionLabel: string;
+  handsParticipated: number;
 }
 
 export interface LobbyMember {
@@ -259,6 +260,7 @@ export interface ClientSeatView {
   isSmallBlind: boolean;
   isBigBlind: boolean;
   isTurn: boolean;
+  handsParticipated: number;
 }
 
 export interface NextExchangePartInfo {

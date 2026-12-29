@@ -378,6 +378,19 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                         <div className="admin-room-actions">
                           <button
                             type="button"
+                            className="btn btn-ghost btn-xs"
+                            onClick={() => {
+                              const url = `${window.location.origin}${window.location.pathname}?room=${r.roomCode}`;
+                              navigator.clipboard?.writeText(url).then(
+                                () => setNotice(`已复制房间 ${r.roomCode} 邀请链接`),
+                                () => setNotice(`邀请链接：${url}`)
+                              );
+                            }}
+                          >
+                            邀请链接
+                          </button>
+                          <button
+                            type="button"
                             className="btn btn-secondary btn-xs"
                             onClick={() => {
                               if (isEditing) {
