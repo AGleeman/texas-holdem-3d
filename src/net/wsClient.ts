@@ -21,6 +21,8 @@ export interface PublicRoomSummary {
   expiresAt?: number | null;
   autoDeal?: boolean;
   turnTimeoutSeconds?: number;
+  persistent?: boolean;
+  startingChips?: number;
 }
 
 export type ServerMessage =

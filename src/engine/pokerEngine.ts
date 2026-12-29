@@ -55,6 +55,7 @@ export const DEFAULT_ROOM_CONFIG: RoomConfig = {
   durationMinutes: 0,
   autoDeal: false,
   turnTimeoutSeconds: 0,
+  persistent: false,
 };
 
 let seqCounter = 1;
@@ -113,6 +114,7 @@ export function createRoomState(
       : 0;
   const cleanHostName = sanitizeName(hostName);
   const roomName = sanitizeRoomName(partialConfig?.roomName, cleanHostName);
+  const persistent = Boolean(partialConfig?.persistent ?? DEFAULT_ROOM_CONFIG.persistent);
   const config: RoomConfig = {
     roomName,
     startingChips,
@@ -123,6 +125,7 @@ export function createRoomState(
     durationMinutes,
     autoDeal,
     turnTimeoutSeconds,
+    persistent,
   };
   const state: RoomState = {
     roomCode,
@@ -462,6 +465,10 @@ const BOT_NAMES = ['小王', '小张', '小江', '小姚', '小林', '小李', '
 
 export function addBot(state: RoomState, requesterId: string, preferredSeat?: number): EngineResult {
   if (requesterId !== state.hostPlayerId) return { ok: false, error: '仅房主可添加机器人' };
+  return addBotAsAdmin(state, preferredSeat);
+}
+
+export function addBotAsAdmin(state: RoomState, preferredSeat?: number): EngineResult {
   if (isHandInProgress(state) || state.street === 'GAME_OVER') {
     return { ok: false, error: '请在本手结束后添加 AI' };
   }
@@ -520,6 +527,117 @@ export function removeBot(state: RoomState, requesterId: string, seatIndex: numb
   state.seats[seatIndex] = null;
   appendLog(state, `移除了机器人 ${seat.name}`);
   return { ok: true };
+}
+
+export function adminUpdateConfig(state: RoomState, partial: Partial<RoomConfig>): EngineResult {
+  if (partial.startingChips !== undefined) {
+    const val = Math.max(100, Math.min(100000, Math.floor(Number(partial.startingChips))));
+    if (Number.isFinite(val)) {
+      state.config.startingChips = val;
+      if (partial.smallBlind === undefined && partial.bigBlind === undefined) {
+        const autoSb = Math.max(1, Math.round(val / 100));
+        state.config.smallBlind = autoSb;
+        state.config.bigBlind = autoSb * 2;
+      }
+      if (state.street === 'WAITING') {
+        for (const s of getOccupiedSeats(state)) {
+          s.chips = val;
+          s.initialChips = val;
+          s.exchangedChips = 0;
+          s.dead = false;
+        }
+      }
+    }
+  }
+  if (partial.smallBlind !== undefined) {
+    const val = Math.max(1, Math.min(10000, Math.floor(Number(partial.smallBlind))));
+    if (Number.isFinite(val)) state.config.smallBlind = val;
+  }
+  if (partial.bigBlind !== undefined) {
+    const val = Math.max(state.config.smallBlind * 2, Math.min(20000, Math.floor(Number(partial.bigBlind))));
+    if (Number.isFinite(val)) state.config.bigBlind = val;
+  }
+  if (partial.allowCheating !== undefined) {
+    state.config.allowCheating = Boolean(partial.allowCheating);
+  }
+  if (partial.allowBotCheating !== undefined) {
+    state.config.allowBotCheating = Boolean(partial.allowBotCheating);
+  }
+  if (partial.autoDeal !== undefined) {
+    state.config.autoDeal = Boolean(partial.autoDeal);
+  }
+  if (partial.persistent !== undefined) {
+    state.config.persistent = Boolean(partial.persistent);
+    if (state.config.persistent && partial.durationMinutes === undefined && state.config.durationMinutes === 0) {
+      state.expiresAt = null;
+    }
+  }
+  if (partial.durationMinutes !== undefined) {
+    const raw = Math.floor(Number(partial.durationMinutes));
+    const val = Number.isFinite(raw) && raw > 0 ? Math.max(5, Math.min(720, raw)) : 0;
+    state.config.durationMinutes = val;
+    state.expiresAt = val > 0 ? Date.now() + val * 60_000 : null;
+  }
+  if (partial.turnTimeoutSeconds !== undefined) {
+    const raw = Math.floor(Number(partial.turnTimeoutSeconds));
+    state.config.turnTimeoutSeconds =
+      Number.isFinite(raw) && raw > 0 ? Math.max(5, Math.min(300, raw)) : 0;
+  }
+  if (partial.roomName !== undefined) {
+    const fallback = state.members[state.hostPlayerId]?.name || '服主';
+    const nextRoomName = sanitizeRoomName(partial.roomName, fallback);
+    state.config.roomName = nextRoomName;
+    state.roomName = nextRoomName;
+  }
+  state.updatedAt = Date.now();
+  appendLog(state, '服主更新了房间设置');
+  return { ok: true };
+}
+
+export function resetRoomToWaiting(state: RoomState, logText?: string): void {
+  state.street = 'WAITING';
+  state.gameOverReason = null;
+  state.currentTurnSeatIndex = null;
+  state.currentBet = 0;
+  state.minRaise = state.config.bigBlind;
+  state.pot = 0;
+  state.deadPotContribution = 0;
+  state.communityCards = [];
+  state.riggedCommunityQueue = [];
+  state.deck = [];
+  state.lastShowdown = null;
+  state.lastObjection = null;
+  state.autoDealAt = null;
+  state.turnDeadlineAt = null;
+  state.turnSeq += 1;
+
+  for (const s of getOccupiedSeats(state)) {
+    s.chips = state.config.startingChips;
+    s.initialChips = state.config.startingChips;
+    s.exchangedChips = 0;
+    s.dead = false;
+    s.beheaded = false;
+    s.bodyParts = createFullBodyParts();
+    s.holeCards = [];
+    s.folded = false;
+    s.allIn = false;
+    s.streetBet = 0;
+    s.totalContribution = 0;
+    s.actedThisStreet = false;
+    s.unpunishedCheatCount = 0;
+    s.cheatedThisStreet = false;
+    s.falseObjectedThisHand = false;
+    s.peekInfo = null;
+    s.bribeOffer = null;
+    s.bribeSpecifyPending = false;
+    s.activeSwapSession = null;
+    s.activeBribeSession = null;
+    s.ready = s.isBot;
+    s.lastActionLabel = s.isBot ? '已准备' : '';
+  }
+
+  state.updatedAt = Date.now();
+  if (logText) appendLog(state, logText);
 }
 
 export function updateConfig(
@@ -1100,6 +1218,7 @@ function processBustDeaths(state: RoomState): void {
   const aliveHumans = humans.filter(canContinue);
   const isTimedOpen =
     state.config.durationMinutes > 0 && state.expiresAt !== null && now < state.expiresAt;
+  const keepOpen = isTimedOpen || Boolean(state.config.persistent);
   const anyDead = occupied.some((p) => p.dead);
 
   if (humans.length > 0 && aliveHumans.length === 0) {
@@ -1109,7 +1228,7 @@ function processBustDeaths(state: RoomState): void {
     state.turnDeadlineAt = null;
     state.gameOverReason = '所有筹码与身体部位均已耗尽，游戏结束';
     appendLog(state, state.gameOverReason, now);
-  } else if (alive.length < 2 && !isTimedOpen && (anyDead || occupied.length === 0)) {
+  } else if (alive.length < 2 && !keepOpen && (anyDead || occupied.length === 0)) {
     state.street = 'GAME_OVER';
     state.currentTurnSeatIndex = null;
     state.autoDealAt = null;

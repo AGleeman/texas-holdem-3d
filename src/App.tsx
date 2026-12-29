@@ -25,6 +25,7 @@ import { ScoreboardModal } from './ui/ScoreboardModal.js';
 import { RedeemModal } from './ui/RedeemModal.js';
 import { RulesModal } from './ui/RulesModal.js';
 import { TwitchDemoModal } from './ui/TwitchDemoModal.js';
+import { AdminPanelModal } from './ui/AdminPanelModal.js';
 import { HistoryModal, type HistoryTab } from './ui/HistoryModal.js';
 import { DevilIntroOverlay, type IntroPhase } from './ui/DevilIntroOverlay.js';
 import { DevilExitOverlay, type DevilExitData } from './ui/DevilExitOverlay.js';
@@ -80,6 +81,7 @@ export function App() {
   const [webglFallback, setWebglFallback] = useState(false);
   const [showRules, setShowRules] = useState(false);
   const [showTwitchDemo, setShowTwitchDemo] = useState(false);
+  const [showAdminPanel, setShowAdminPanel] = useState(false);
   const [showScoreboard, setShowScoreboard] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const [historyInitialTab, setHistoryInitialTab] = useState<HistoryTab>('profile');
@@ -602,6 +604,7 @@ export function App() {
             setShowHistory(true);
           }}
           onOpenTwitchDemo={() => setShowTwitchDemo(true)}
+          onOpenAdmin={() => setShowAdminPanel(true)}
           onStartLocal={handleStartLocal}
           onCreateRoom={handleCreateRoom}
           onJoinRoom={handleJoinRoom}
@@ -1005,6 +1008,14 @@ export function App() {
       {showRules && <RulesModal onClose={() => setShowRules(false)} />}
 
       {showTwitchDemo && <TwitchDemoModal onClose={() => setShowTwitchDemo(false)} />}
+
+      {showAdminPanel && (
+        <AdminPanelModal
+          connected={connected}
+          onRoomsChanged={() => wsClientRef.current?.send({ type: 'LIST_ROOMS' })}
+          onClose={() => setShowAdminPanel(false)}
+        />
+      )}
 
       {showHistory && (
         <HistoryModal

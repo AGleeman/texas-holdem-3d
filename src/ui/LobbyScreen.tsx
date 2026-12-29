@@ -13,6 +13,7 @@ interface LobbyScreenProps {
   onOpenHistory: () => void;
   onOpenSync: () => void;
   onOpenTwitchDemo: () => void;
+  onOpenAdmin: () => void;
   onStartLocal: (
     name: string,
     startingChips: number,
@@ -75,6 +76,7 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
   onOpenHistory,
   onOpenSync,
   onOpenTwitchDemo,
+  onOpenAdmin,
   onStartLocal,
   onCreateRoom,
   onJoinRoom,
@@ -126,6 +128,9 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
             </button>
             <button className="btn btn-ghost btn-sm" onClick={onOpenRules}>
               玩法说明
+            </button>
+            <button className="btn btn-gold btn-xs" onClick={onOpenAdmin}>
+              服主管理
             </button>
           </div>
         </div>
@@ -332,6 +337,7 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                         <div className="room-item-title">
                           <strong>{r.roomName || `房间 ${r.roomCode}`}</strong>
                           <code className="room-code-tag">{r.roomCode}</code>
+                          {r.persistent && <span className="room-persistent-tag">常驻</span>}
                           {' · '}
                           {r.humanCount > 0 ? `房主 ${r.hostName}` : '当前无人 · 随时可加入'}
                         </div>
@@ -339,7 +345,9 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                           {r.playerCount}/{r.maxSeats} 人 · 盲注 {r.blinds} · {r.street === 'WAITING' ? '等待中' : `第 ${r.handNumber} 手`}
                           {r.autoDeal && ' · 自动发牌'}
                           {(r.turnTimeoutSeconds ?? 0) > 0 && ` · 限 ${r.turnTimeoutSeconds}秒`}
-                          {formatRoomRemaining(r.expiresAt) && ` · ${formatRoomRemaining(r.expiresAt)}`}
+                          {r.persistent && !r.expiresAt
+                            ? ' · 不限时常驻'
+                            : formatRoomRemaining(r.expiresAt) && ` · ${formatRoomRemaining(r.expiresAt)}`}
                         </div>
                       </div>
                       <button

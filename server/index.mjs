@@ -9,6 +9,8 @@ import { WebSocketServer, WebSocket } from 'ws';
 import {
   acceptBribeCard,
   addBot,
+  addBotAsAdmin,
+  adminUpdateConfig,
   buildClientView,
   callObjection,
   closeExpiredRoom,
@@ -29,6 +31,7 @@ import {
   redeemBodyPart,
   removeBot,
   resetGame,
+  resetRoomToWaiting,
   resolveCheatBribe,
   resolveCheatSwap,
   sitDown,
@@ -43,6 +46,7 @@ import {
 } from './dist-engine/pokerEngine.js';
 import { decideBotAction, maybeBotCheatOrObject } from './dist-engine/botAi.js';
 import { createStatsStore } from './statsStore.mjs';
+import { createAdminStore, DEFAULT_ADMIN_PASSWORD } from './adminStore.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -117,6 +121,27 @@ export function createPokerServer(options = {}) {
       ? options.statsFilePath
       : path.resolve(__dirname, 'data/player-stats.json');
   const statsStore = createStatsStore(statsFilePath);
+  const adminConfigFilePath =
+    options.adminConfigFilePath !== undefined
+      ? options.adminConfigFilePath
+      : options.statsFilePath === null
+      ? null
+      : path.resolve(__dirname, 'data/admin-config.json');
+  const persistentRoomsFilePath =
+    options.persistentRoomsFilePath !== undefined
+      ? options.persistentRoomsFilePath
+      : options.statsFilePath === null
+      ? null
+      : path.resolve(__dirname, 'data/persistent-rooms.json');
+  const seedDefaultRoom = options.seedDefaultRoom ?? options.statsFilePath !== null;
+  const adminStore = createAdminStore({
+    adminConfigFilePath,
+    persistentRoomsFilePath,
+    adminPassword: options.adminPassword ?? null,
+  });
+  /** @type {Map<string, number>} token -> expiresAt */
+  const adminSessions = new Map();
+  const ADMIN_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
   /**
    * @type {Map<string, {
@@ -142,16 +167,86 @@ export function createPokerServer(options = {}) {
     return state.street !== 'WAITING' && state.street !== 'SHOWDOWN' && state.street !== 'GAME_OVER';
   }
 
+  function isRoomRetainedWhenEmpty(state, now = Date.now()) {
+    if (state.config.persistent) return true;
+    return state.expiresAt !== null && now < state.expiresAt && state.street !== 'GAME_OVER';
+  }
+
+  function syncPersistentRoomsToDisk() {
+    const list = [];
+    for (const [code, entry] of rooms.entries()) {
+      if (!entry.state.config.persistent) continue;
+      list.push({
+        roomCode: code,
+        config: { ...entry.state.config },
+        botCount: getOccupiedSeats(entry.state).filter((s) => s.isBot).length,
+      });
+    }
+    adminStore.savePersistentRooms(list);
+  }
+
+  function createManagedRoom(roomCode, config = {}, botCount = 0) {
+    const code = String(roomCode || '').trim().toUpperCase() || generateRoomCode(rooms);
+    const mergedCfg = {
+      ...config,
+      persistent: config.persistent !== undefined ? Boolean(config.persistent) : true,
+      autoDeal: config.autoDeal !== undefined ? Boolean(config.autoDeal) : true,
+      durationMinutes: config.durationMinutes !== undefined ? Number(config.durationMinutes) : 0,
+    };
+    const state = createRoomState(code, '', '服主', mergedCfg);
+    state.members = {};
+    state.hostPlayerId = '';
+    const safeBots = Math.max(0, Math.min(8, Math.floor(Number(botCount) || 0)));
+    for (let i = 0; i < safeBots; i++) {
+      addBotAsAdmin(state);
+    }
+    const entry = {
+      state,
+      clients: new Map(),
+      botTimer: null,
+      turnTimeoutTimer: null,
+      turnTimerKey: null,
+      autoDealTimer: null,
+      autoDealMode: null,
+      expiryTimer: null,
+      disconnectTimers: new Map(),
+      cleanupTimer: null,
+      lastRecordedHand: 0,
+    };
+    rooms.set(code, entry);
+    scheduleRoomExpiry(code);
+    return entry;
+  }
+
+  function serializeAdminRoom(code, entry) {
+    const seated = getOccupiedSeats(entry.state);
+    return {
+      roomCode: code,
+      roomName: entry.state.roomName || `房间 ${code}`,
+      persistent: Boolean(entry.state.config.persistent),
+      hostName:
+        entry.clients.size === 0
+          ? '暂无在线'
+          : entry.state.members[entry.state.hostPlayerId]?.name || '服主',
+      playerCount: seated.length,
+      humanCount: seated.filter((s) => !s.isBot).length,
+      botCount: seated.filter((s) => s.isBot).length,
+      street: entry.state.street,
+      handNumber: entry.state.handNumber,
+      expiresAt: entry.state.expiresAt,
+      config: { ...entry.state.config },
+    };
+  }
+
   function listPublicRooms() {
     const out = [];
     const now = Date.now();
     for (const [code, entry] of rooms.entries()) {
-      const timedOpen =
-        entry.state.expiresAt !== null &&
-        now < entry.state.expiresAt &&
-        entry.state.street !== 'GAME_OVER';
-      if (entry.clients.size === 0 && !timedOpen) continue;
-      if (entry.clients.size === 0 && entry.state.street === 'GAME_OVER') continue;
+      const retained = isRoomRetainedWhenEmpty(entry.state, now);
+      if (entry.clients.size === 0 && !retained) continue;
+      if (entry.clients.size === 0 && entry.state.street === 'GAME_OVER' && !entry.state.config.persistent) {
+        continue;
+      }
       const seated = getOccupiedSeats(entry.state);
       out.push({
         roomCode: code,
@@ -171,8 +266,15 @@ export function createPokerServer(options = {}) {
         expiresAt: entry.state.expiresAt,
         autoDeal: entry.state.config.autoDeal,
         turnTimeoutSeconds: entry.state.config.turnTimeoutSeconds,
+        persistent: Boolean(entry.state.config.persistent),
+        startingChips: entry.state.config.startingChips,
       });
     }
+    out.sort((a, b) => {
+      if (a.persistent !== b.persistent) return a.persistent ? -1 : 1;
+      if (b.humanCount !== a.humanCount) return b.humanCount - a.humanCount;
+      return b.playerCount - a.playerCount;
+    });
     return out;
   }
 
@@ -347,7 +449,10 @@ export function createPokerServer(options = {}) {
     }
 
     if (state.street === 'WAITING') {
-      const eligible = countDealEligiblePlayers(state) >= 2 && Boolean(state.config.autoDeal);
+      const eligible =
+        room.clients.size > 0 &&
+        countDealEligiblePlayers(state) >= 2 &&
+        Boolean(state.config.autoDeal);
       if (!eligible) {
         clearAutoDeal(room);
         if (state.autoDealAt !== null) {
@@ -366,7 +471,7 @@ export function createPokerServer(options = {}) {
         if (!cur) return;
         clearAutoDeal(cur);
         const st = cur.state;
-        if (st.street !== 'WAITING' || !st.config.autoDeal) return;
+        if (st.street !== 'WAITING' || !st.config.autoDeal || cur.clients.size === 0) return;
         if (isRoomExpired(st)) {
           if (closeExpiredRoom(st)) broadcastRoomState(roomCode);
           return;
@@ -523,6 +628,7 @@ export function createPokerServer(options = {}) {
       clearTimeout(room.cleanupTimer);
       room.cleanupTimer = null;
     }
+    if (room.state.config.persistent) return;
     if (room.clients.size === 0) {
       const remainingToExpiry =
         room.state.expiresAt !== null && room.state.street !== 'GAME_OVER'
@@ -531,7 +637,7 @@ export function createPokerServer(options = {}) {
       const delay = Math.max(roomCleanupDelayMs, remainingToExpiry);
       room.cleanupTimer = setTimeout(() => {
         const cur = rooms.get(roomCode);
-        if (cur && cur.clients.size === 0) {
+        if (cur && cur.clients.size === 0 && !cur.state.config.persistent) {
           clearAllRoomTimers(cur);
           rooms.delete(roomCode);
           broadcastLobbyRoomList();
@@ -613,28 +719,11 @@ export function createPokerServer(options = {}) {
 
   function resetEmptyTimedRoomToWaiting(room) {
     const st = room.state;
-    const isTimedOpen =
-      st.expiresAt !== null && Date.now() < st.expiresAt && st.street !== 'GAME_OVER';
-    if (!isTimedOpen || room.clients.size > 0) return;
+    if (room.clients.size > 0 || !isRoomRetainedWhenEmpty(st)) return;
     clearBotTimer(room);
     clearTurnTimeout(room);
     clearAutoDeal(room);
-    st.street = 'WAITING';
-    st.currentTurnSeatIndex = null;
-    st.autoDealAt = null;
-    st.turnDeadlineAt = null;
-    st.pot = 0;
-    st.deadPotContribution = 0;
-    st.currentBet = 0;
-    st.riggedCommunityQueue = [];
-    for (const s of getOccupiedSeats(st)) {
-      s.holeCards = [];
-      s.folded = false;
-      s.allIn = false;
-      s.streetBet = 0;
-      s.totalContribution = 0;
-      s.actedThisStreet = false;
-    }
+    resetRoomToWaiting(st);
   }
 
   function detachSocketFromRoom(ws, permanentLeave) {
@@ -937,8 +1026,74 @@ export function createPokerServer(options = {}) {
     scheduleAutoDealIfNeeded(roomCode);
   }
 
-  // HTTP server: static files + health + public room list
-  const httpServer = http.createServer((req, res) => {
+  function sendJson(res, status, data) {
+    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify(data));
+  }
+
+  function readJsonBody(req, res, maxBytes = 8192) {
+    return new Promise((resolve) => {
+      let body = '';
+      let aborted = false;
+      req.on('data', (chunk) => {
+        if (aborted) return;
+        body += chunk.toString('utf-8');
+        if (body.length > maxBytes) {
+          aborted = true;
+          sendJson(res, 413, { ok: false, error: '请求体过大' });
+          req.destroy();
+          resolve(null);
+        }
+      });
+      req.on('end', () => {
+        if (aborted) return;
+        try {
+          resolve(JSON.parse(body || '{}'));
+        } catch {
+          sendJson(res, 400, { ok: false, error: '无效的 JSON 请求' });
+          resolve(null);
+        }
+      });
+    });
+  }
+
+  function getAdminTokenFromReq(req) {
+    const raw = req.headers['x-admin-token'];
+    return typeof raw === 'string' ? raw.trim() : '';
+  }
+
+  function isValidAdminToken(token) {
+    if (!token) return false;
+    const exp = adminSessions.get(token);
+    if (!exp) return false;
+    if (Date.now() > exp) {
+      adminSessions.delete(token);
+      return false;
+    }
+    return true;
+  }
+
+  function requireAdmin(req, res) {
+    const token = getAdminTokenFromReq(req);
+    if (!isValidAdminToken(token)) {
+      sendJson(res, 401, { ok: false, error: '请先输入服主密码登录' });
+      return false;
+    }
+    return true;
+  }
+
+  if (seedDefaultRoom) {
+    const persisted = adminStore.loadPersistentRooms();
+    for (const item of persisted) {
+      if (!item || !item.roomCode) continue;
+      const code = String(item.roomCode).trim().toUpperCase();
+      if (!code || rooms.has(code)) continue;
+      createManagedRoom(code, item.config || {}, item.botCount || 0);
+    }
+  }
+
+  // HTTP server: static files + health + public room list + admin API
+  const httpServer = http.createServer(async (req, res) => {
     const reqUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
     const pathname = decodeURIComponent(reqUrl.pathname);
 
@@ -966,6 +1121,144 @@ export function createPokerServer(options = {}) {
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ ok: true, players: statsStore.getLeaderboard(30, viewer) }));
       return;
+    }
+
+    if (pathname === '/api/admin/login' && req.method === 'POST') {
+      const parsed = await readJsonBody(req, res);
+      if (!parsed) return;
+      if (!adminStore.verifyPassword(parsed.password)) {
+        sendJson(res, 401, { ok: false, error: '服主密码错误' });
+        return;
+      }
+      const token = crypto.randomBytes(24).toString('hex');
+      adminSessions.set(token, Date.now() + ADMIN_SESSION_TTL_MS);
+      sendJson(res, 200, {
+        ok: true,
+        token,
+        usingDefaultPassword: adminStore.isUsingDefaultPassword(),
+      });
+      return;
+    }
+
+    if (pathname === '/api/admin/status' && req.method === 'GET') {
+      const token = getAdminTokenFromReq(req);
+      sendJson(res, 200, {
+        ok: true,
+        authenticated: isValidAdminToken(token),
+        usingDefaultPassword: adminStore.isUsingDefaultPassword(),
+      });
+      return;
+    }
+
+    if (pathname === '/api/admin/logout' && req.method === 'POST') {
+      const token = getAdminTokenFromReq(req);
+      if (token) adminSessions.delete(token);
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+
+    if (pathname === '/api/admin/password' && req.method === 'POST') {
+      if (!requireAdmin(req, res)) return;
+      const parsed = await readJsonBody(req, res);
+      if (!parsed) return;
+      const pwRes = adminStore.setPassword(parsed.newPassword);
+      sendJson(res, pwRes.ok ? 200 : 400, pwRes);
+      return;
+    }
+
+    if (pathname === '/api/admin/rooms' && req.method === 'GET') {
+      if (!requireAdmin(req, res)) return;
+      const list = Array.from(rooms.entries()).map(([code, entry]) =>
+        serializeAdminRoom(code, entry)
+      );
+      list.sort((a, b) => (a.persistent === b.persistent ? 0 : a.persistent ? -1 : 1));
+      sendJson(res, 200, { ok: true, rooms: list });
+      return;
+    }
+
+    if (pathname === '/api/admin/rooms' && req.method === 'POST') {
+      if (!requireAdmin(req, res)) return;
+      const parsed = await readJsonBody(req, res);
+      if (!parsed) return;
+      let code = '';
+      if (parsed.roomCode && String(parsed.roomCode).trim()) {
+        code = String(parsed.roomCode).trim().toUpperCase();
+        if (!/^[A-Z0-9]{2,8}$/.test(code)) {
+          sendJson(res, 400, { ok: false, error: '房间号需为 2–8 位字母或数字' });
+          return;
+        }
+        if (rooms.has(code)) {
+          sendJson(res, 400, { ok: false, error: `房间号 ${code} 已存在` });
+          return;
+        }
+      } else {
+        code = generateRoomCode(rooms);
+      }
+      const entry = createManagedRoom(code, parsed.config || {}, parsed.botCount || 0);
+      syncPersistentRoomsToDisk();
+      broadcastLobbyRoomList();
+      sendJson(res, 200, { ok: true, room: serializeAdminRoom(code, entry) });
+      return;
+    }
+
+    if (pathname.startsWith('/api/admin/rooms/')) {
+      if (!requireAdmin(req, res)) return;
+      const code = pathname.slice('/api/admin/rooms/'.length).trim().toUpperCase();
+      const entry = rooms.get(code);
+      if (!entry) {
+        sendJson(res, 404, { ok: false, error: `房间 ${code} 不存在` });
+        return;
+      }
+
+      if (req.method === 'PATCH') {
+        const parsed = await readJsonBody(req, res);
+        if (!parsed) return;
+        if (parsed.config && typeof parsed.config === 'object') {
+          adminUpdateConfig(entry.state, parsed.config);
+        }
+        if (parsed.action === 'reset') {
+          clearBotTimer(entry);
+          clearTurnTimeout(entry);
+          clearAutoDeal(entry);
+          resetRoomToWaiting(entry.state, '服主重置了本桌牌局');
+        } else if (parsed.action === 'add_bot') {
+          const botRes = addBotAsAdmin(entry.state);
+          if (!botRes.ok) {
+            sendJson(res, 400, { ok: false, error: botRes.error || '无法添加 AI' });
+            return;
+          }
+        } else if (parsed.action === 'clear_bots') {
+          for (let i = 0; i < entry.state.seats.length; i++) {
+            if (entry.state.seats[i]?.isBot) {
+              entry.state.seats[i] = null;
+            }
+          }
+        }
+        scheduleRoomExpiry(code);
+        scheduleTurnTimeoutIfNeeded(code);
+        scheduleAutoDealIfNeeded(code);
+        broadcastRoomState(code);
+        broadcastLobbyRoomList();
+        syncPersistentRoomsToDisk();
+        sendJson(res, 200, { ok: true, room: serializeAdminRoom(code, entry) });
+        return;
+      }
+
+      if (req.method === 'DELETE') {
+        for (const ws of entry.clients.values()) {
+          const meta = socketMeta.get(ws);
+          if (meta) meta.roomCode = null;
+          safeSend(ws, { type: 'ERROR', error: '服主已关闭该房间' });
+          safeSend(ws, { type: 'LEFT_ROOM' });
+        }
+        entry.clients.clear();
+        clearAllRoomTimers(entry);
+        rooms.delete(code);
+        syncPersistentRoomsToDisk();
+        broadcastLobbyRoomList();
+        sendJson(res, 200, { ok: true });
+        return;
+      }
     }
 
     if (pathname === '/api/accounts/merge' && req.method === 'POST') {
@@ -1110,6 +1403,10 @@ if (isDirectRun) {
     }
     console.log(`  WebSocket:  ws://127.0.0.1:${actualPort}/ws`);
     console.log(`  健康检查:   http://127.0.0.1:${actualPort}/api/health`);
+    console.log('  常驻房间:   MAIN（官方常驻牌桌 · 满 2 人自动开始 · 无人不关闭）');
+    if (!process.env.ADMIN_PASSWORD) {
+      console.log(`  服主后台:   大厅点「服主管理」（默认初始密码: ${DEFAULT_ADMIN_PASSWORD}，登录后可改）`);
+    }
     console.log('');
   });
 }

@@ -97,6 +97,8 @@ export interface RoomConfig {
   autoDeal: boolean;
   /** 0 = unlimited; otherwise 5..300 seconds per player turn */
   turnTimeoutSeconds: number;
+  /** Server-hosted permanent room: never auto-closes or disappears when empty */
+  persistent: boolean;
 }
 
 export interface SeatPlayer {

@@ -699,4 +699,153 @@ describe('WebSocket authoritative poker server', () => {
       await cJoin.close();
     }
   });
+
+  it('seeds permanent MAIN room that survives human+AI exit and supports password-protected admin CRUD', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'holdem-admin-'));
+    const adminFile = path.join(tmpDir, 'admin-config.json');
+    const roomsFile = path.join(tmpDir, 'persistent-rooms.json');
+
+    srv = createPokerServer({
+      port: 0,
+      host: '127.0.0.1',
+      botDelayMinMs: 20,
+      botDelayMaxMs: 40,
+      autoDealWaitMs: 60,
+      statsFilePath: null,
+      seedDefaultRoom: true,
+      adminPassword: 'boss-pass',
+      adminConfigFilePath: adminFile,
+      persistentRoomsFilePath: roomsFile,
+    });
+    const addr = await srv.listen();
+    const port = typeof addr === 'object' && addr ? addr.port : 3001;
+
+    const c1 = await openClient(port);
+
+    try {
+      // 1. Default MAIN persistent room exists immediately on boot
+      const r1 = await (await fetch(`http://127.0.0.1:${port}/api/rooms`)).json();
+      const mainRoom = r1.rooms.find((r: any) => r.roomCode === 'MAIN');
+      expect(mainRoom).toBeTruthy();
+      expect(mainRoom.roomName).toBe('官方常驻牌桌');
+      expect(mainRoom.persistent).toBe(true);
+      expect(mainRoom.autoDeal).toBe(true);
+
+      // 2. Human joins MAIN, sits, adds 1 AI -> auto-starts -> human exits -> MAIN stays alive in WAITING!
+      const idP = c1.waitFor((m) => m.type === 'IDENTITY', 'c1 ID');
+      c1.send({ type: 'JOIN_ROOM', roomCode: 'MAIN', name: 'SoloHuman', playerToken: 'TX-SOLO01' });
+      await idP;
+      c1.send({ type: 'SIT_DOWN', seatIndex: 0 });
+      c1.send({ type: 'ADD_BOT' });
+      await c1.waitFor(
+        (m) => m.type === 'ROOM_STATE' && m.view.roomCode === 'MAIN' && m.view.street === 'PREFLOP',
+        'MAIN auto-started with human + AI',
+        3000
+      );
+      const leftP = c1.waitFor((m) => m.type === 'LEFT_ROOM', 'c1 LEFT_ROOM');
+      c1.send({ type: 'LEAVE_ROOM' });
+      await leftP;
+
+      const r2 = await (await fetch(`http://127.0.0.1:${port}/api/rooms`)).json();
+      const mainAfter = r2.rooms.find((r: any) => r.roomCode === 'MAIN');
+      expect(mainAfter).toBeTruthy();
+      expect(mainAfter.persistent).toBe(true);
+      expect(mainAfter.street).toBe('WAITING');
+      expect(mainAfter.humanCount).toBe(0);
+
+      // 3. Admin auth: wrong password rejected, correct password accepted
+      const badLogin = await fetch(`http://127.0.0.1:${port}/api/admin/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: 'wrong' }),
+      });
+      expect(badLogin.status).toBe(401);
+
+      const goodLogin = await (
+        await fetch(`http://127.0.0.1:${port}/api/admin/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ password: 'boss-pass' }),
+        })
+      ).json();
+      expect(goodLogin.ok).toBe(true);
+      const headers = {
+        'Content-Type': 'application/json',
+        'X-Admin-Token': goodLogin.token,
+      };
+
+      // 4. Patch MAIN settings
+      const patchMain = await (
+        await fetch(`http://127.0.0.1:${port}/api/admin/rooms/MAIN`, {
+          method: 'PATCH',
+          headers,
+          body: JSON.stringify({
+            config: { roomName: '服主大厅桌', startingChips: 5000, turnTimeoutSeconds: 45 },
+          }),
+        })
+      ).json();
+      expect(patchMain.ok).toBe(true);
+      expect(patchMain.room.roomName).toBe('服主大厅桌');
+      expect(patchMain.room.config.startingChips).toBe(5000);
+      expect(patchMain.room.config.turnTimeoutSeconds).toBe(45);
+
+      // 5. Create new persistent room VIP1 with 1 AI and confirm disk persistence
+      const created = await (
+        await fetch(`http://127.0.0.1:${port}/api/admin/rooms`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            roomCode: 'VIP1',
+            botCount: 1,
+            config: { roomName: '高额常驻桌', startingChips: 2000, persistent: true, autoDeal: true },
+          }),
+        })
+      ).json();
+      expect(created.ok).toBe(true);
+      expect(created.room.roomCode).toBe('VIP1');
+      expect(created.room.botCount).toBe(1);
+      expect(fs.existsSync(roomsFile)).toBe(true);
+
+      const r3 = await (await fetch(`http://127.0.0.1:${port}/api/rooms`)).json();
+      expect(r3.rooms.some((r: any) => r.roomCode === 'MAIN')).toBe(true);
+      expect(r3.rooms.some((r: any) => r.roomCode === 'VIP1')).toBe(true);
+
+      // 6. Delete VIP1
+      const del = await (
+        await fetch(`http://127.0.0.1:${port}/api/admin/rooms/VIP1`, {
+          method: 'DELETE',
+          headers,
+        })
+      ).json();
+      expect(del.ok).toBe(true);
+
+      // 7. Change admin password -> new works, old fails
+      const pwCh = await (
+        await fetch(`http://127.0.0.1:${port}/api/admin/password`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ newPassword: 'new-strong-pw' }),
+        })
+      ).json();
+      expect(pwCh.ok).toBe(true);
+      expect(fs.existsSync(adminFile)).toBe(true);
+
+      const oldLogin = await fetch(`http://127.0.0.1:${port}/api/admin/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: 'boss-pass' }),
+      });
+      expect(oldLogin.status).toBe(401);
+
+      const newLogin = await fetch(`http://127.0.0.1:${port}/api/admin/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: 'new-strong-pw' }),
+      });
+      expect(newLogin.status).toBe(200);
+    } finally {
+      await c1.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
