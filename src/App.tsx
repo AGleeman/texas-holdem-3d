@@ -7,7 +7,7 @@ import type {
   PlayerInventory,
   PropItemId,
 } from './engine/types.js';
-import { createEmptyInventory } from './engine/items.js';
+import { computeDrunkIntensity, createEmptyInventory } from './engine/items.js';
 import { BODY_PART_SEQUENCE } from './engine/bodyParts.js';
 import { formatRank } from './engine/pokerEval.js';
 import { PokerTableScene } from './scene/PokerTableScene.js';
@@ -632,19 +632,10 @@ export function App() {
     return () => window.clearInterval(id);
   }, [selfSeat?.drunkEffect]);
 
-  const drunkIntensity = useMemo(() => {
-    const drunk = selfSeat?.drunkEffect;
-    if (!drunk || drunkNow >= drunk.endsAt) return 0;
-    const total = Math.max(1000, drunk.endsAt - drunk.startedAt);
-    const prog = Math.max(0, Math.min(1, (drunkNow - drunk.startedAt) / total));
-    const bell =
-      prog < 0.15
-        ? prog / 0.15
-        : prog <= 0.65
-        ? 1
-        : Math.max(0, 1 - (prog - 0.65) / 0.35);
-    return bell * (drunk.category === 'spirit' ? 1 : 0.62);
-  }, [selfSeat?.drunkEffect, drunkNow]);
+  const drunkIntensity = useMemo(
+    () => computeDrunkIntensity(selfSeat?.drunkEffect, drunkNow),
+    [selfSeat?.drunkEffect, drunkNow]
+  );
 
   const handleRequestLeaveRoom = () => {
     const leavingSeat = selfSeat;

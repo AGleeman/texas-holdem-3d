@@ -14,6 +14,7 @@ import {
   getIdleTwitchProfile,
   getMissingPartKeys,
 } from '../engine/bodyParts.js';
+import { computeDrunkIntensity } from '../engine/items.js';
 import { StickmanRig } from './StickmanModel.js';
 import { buildMemeRoomWalls } from './MemePosters.js';
 import {
@@ -447,6 +448,7 @@ export class PokerTableScene {
   private waiterAnim: WaiterDeliveryAnim | null = null;
   private kidnapAnim: SackKidnapAnim | null = null;
   private shakeRemaining = 0;
+  private smoothDrunkIntensity = 0;
   private baseFov = 58;
   private lastCommunityCount = 0;
   private pendingCommunityReveal = new Set<number>();
@@ -2170,29 +2172,24 @@ export class PokerTableScene {
         this.camera.rotation.x = THREE.MathUtils.lerp(-0.08, targetPitch, ease);
         this.camera.rotation.z = 0;
       } else {
-        // Gradual drunk dizziness bell curve (0 -> peak -> 0)
-        let drunkRoll = 0;
-        let drunkPitch = 0;
-        let drunkYaw = 0;
-        let drunkFovDelta = 0;
-        const drunk = selfSeat?.drunkEffect;
-        const nowMs = Date.now();
-        if (drunk && nowMs < drunk.endsAt) {
-          const totalMs = Math.max(1000, drunk.endsAt - drunk.startedAt);
-          const prog = Math.max(0, Math.min(1, (nowMs - drunk.startedAt) / totalMs));
-          const bell =
-            prog < 0.15
-              ? prog / 0.15
-              : prog <= 0.65
-              ? 1
-              : Math.max(0, 1 - (prog - 0.65) / 0.35);
-          const peak = drunk.category === 'spirit' ? 1.0 : 0.62;
-          const intensity = bell * peak;
-          drunkRoll = Math.sin(elapsed * 1.45) * 0.085 * intensity + Math.sin(elapsed * 2.7) * 0.025 * intensity;
-          drunkPitch = Math.sin(elapsed * 1.12) * 0.048 * intensity;
-          drunkYaw = Math.cos(elapsed * 0.92) * 0.055 * intensity;
-          drunkFovDelta = Math.sin(elapsed * 1.8) * 2.2 * intensity;
+        // Gradual drunk dizziness with fixed-window curve & lerped intensity (stacks seamlessly)
+        const targetIntensity = computeDrunkIntensity(selfSeat?.drunkEffect, Date.now());
+        this.smoothDrunkIntensity = THREE.MathUtils.lerp(
+          this.smoothDrunkIntensity,
+          targetIntensity,
+          Math.min(1, dt * 2.5)
+        );
+        if (targetIntensity === 0 && this.smoothDrunkIntensity < 0.002) {
+          this.smoothDrunkIntensity = 0;
         }
+        const intensity = this.smoothDrunkIntensity;
+        const drunkRoll =
+          intensity > 0
+            ? Math.sin(elapsed * 1.45) * 0.085 * intensity + Math.sin(elapsed * 2.7) * 0.025 * intensity
+            : 0;
+        const drunkPitch = intensity > 0 ? Math.sin(elapsed * 1.12) * 0.048 * intensity : 0;
+        const drunkYaw = intensity > 0 ? Math.cos(elapsed * 0.92) * 0.055 * intensity : 0;
+        const drunkFovDelta = intensity > 0 ? Math.sin(elapsed * 1.8) * 2.2 * intensity : 0;
 
         const desiredFov = Math.min(85, this.baseFov + drunkFovDelta);
         if (Math.abs(this.camera.fov - desiredFov) > 0.04) {

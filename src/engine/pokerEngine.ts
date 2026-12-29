@@ -2383,7 +2383,26 @@ export function drinkTableDrink(state: RoomState, playerId: string): EngineResul
   }
 
   player.tableDrink = null;
-  if (drink.category === 'cocktail') {
+  const addMs = drink.category === 'cocktail' ? COCKTAIL_DURATION_MS : SPIRIT_DURATION_MS;
+  const prev = player.drunkEffect && now < player.drunkEffect.endsAt ? player.drunkEffect : null;
+
+  if (prev) {
+    player.drunkEffect = {
+      drinkId: drink.drinkId,
+      drinkName: drink.name,
+      category: prev.category === 'spirit' || drink.category === 'spirit' ? 'spirit' : 'cocktail',
+      startedAt: prev.startedAt,
+      endsAt: prev.endsAt + addMs,
+      stabilizeCheat: Boolean(prev.stabilizeCheat || drink.category === 'cocktail'),
+    };
+    const addMins = Math.round(addMs / 60_000);
+    const leftMins = ((player.drunkEffect.endsAt - now) / 60_000).toFixed(1).replace(/\.0$/, '');
+    appendLog(
+      state,
+      `${seatLabel(player.seatIndex)} ${player.name} 又喝了一杯「${drink.name}」，眩晕时间叠加 +${addMins} 分钟（共剩约 ${leftMins} 分钟）${drink.category === 'cocktail' ? '，出千更稳了！' : '！'}`,
+      now
+    );
+  } else if (drink.category === 'cocktail') {
     player.drunkEffect = {
       drinkId: drink.drinkId,
       drinkName: drink.name,

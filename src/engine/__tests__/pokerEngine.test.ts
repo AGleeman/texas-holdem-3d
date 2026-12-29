@@ -56,6 +56,7 @@ import {
 import {
   COCKTAIL_DURATION_MS,
   SPIRIT_DURATION_MS,
+  computeDrunkIntensity,
   computeNormalizedWalletCoins,
   scaleTableChipPrice,
 } from '../items.js';
@@ -837,5 +838,41 @@ describe('pokerEngine lifecycle, dealing-only bribe, objection, and beheading', 
     expect(useTableProp(highRoom, 'p1', 1, 'slipper', false).ok).toBe(true);
     expect(orderCocktail(highRoom, 'p1', 'martini').ok).toBe(true);
     expect(highRoom.seats[0]!.chips).toBe(5000 - 600 - 600);
+  });
+
+  it('stacks drunk duration across consecutive drinks without resetting startedAt or snapping intensity', () => {
+    const st = createRoomState('STAK', 'p1', 'Drinker', { startingChips: 2000 });
+    sitDown(st, 'p1', 0);
+
+    // First drink: cocktail (+1 min)
+    expect(orderCocktail(st, 'p1', 'martini').ok).toBe(true);
+    st.seats[0]!.tableDrink!.readyAt = Date.now() - 10;
+    expect(drinkTableDrink(st, 'p1').ok).toBe(true);
+    const first = { ...st.seats[0]!.drunkEffect! };
+    expect(first.stabilizeCheat).toBe(true);
+    expect(first.endsAt - first.startedAt).toBe(COCKTAIL_DURATION_MS);
+
+    // Mid-effect intensity stays steady when endsAt is extended by a second cocktail
+    const checkAt = first.startedAt + 20_000;
+    const beforeIntensity = computeDrunkIntensity(first, checkAt);
+
+    expect(orderCocktail(st, 'p1', 'mojito').ok).toBe(true);
+    st.seats[0]!.tableDrink!.readyAt = Date.now() - 10;
+    expect(drinkTableDrink(st, 'p1').ok).toBe(true);
+    const second = st.seats[0]!.drunkEffect!;
+    expect(second.startedAt).toBe(first.startedAt);
+    expect(second.endsAt).toBe(first.endsAt + COCKTAIL_DURATION_MS);
+    expect(second.stabilizeCheat).toBe(true);
+    expect(computeDrunkIntensity(second, checkAt)).toBeCloseTo(beforeIntensity, 6);
+
+    // Drinking a cocktail on top of a spirit keeps spirit peak intensity & startedAt, stacks +1 min, enables stabilization
+    expect(serveFreeSpirit(st, 'p1', 'vodka').ok).toBe(true);
+    st.seats[0]!.tableDrink!.readyAt = Date.now() - 10;
+    expect(drinkTableDrink(st, 'p1').ok).toBe(true);
+    const third = st.seats[0]!.drunkEffect!;
+    expect(third.startedAt).toBe(first.startedAt);
+    expect(third.endsAt).toBe(second.endsAt + SPIRIT_DURATION_MS);
+    expect(third.category).toBe('spirit');
+    expect(third.stabilizeCheat).toBe(true);
   });
 });

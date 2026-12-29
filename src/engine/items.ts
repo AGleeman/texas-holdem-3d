@@ -1,4 +1,5 @@
 import type {
+  DrunkEffect,
   PlayerInventory,
   PropItemId,
   ShopItemId,
@@ -8,6 +9,25 @@ export const SPIRIT_DURATION_MS = 180_000;
 export const COCKTAIL_DURATION_MS = 60_000;
 export const WAITER_DELIVERY_MS = 2200;
 export const BASE_ITEM_STARTING_CHIPS = 1000;
+
+/**
+ * Smooth onset/recovery dizziness curve using fixed edge windows so extending
+ * `endsAt` when drinking additional glasses never resets or snaps the effect.
+ */
+export function computeDrunkIntensity(
+  drunk: DrunkEffect | null | undefined,
+  now: number = Date.now()
+): number {
+  if (!drunk || now >= drunk.endsAt) return 0;
+  const rampInMs = 9_000;
+  const fadeOutMs = 18_000;
+  const elapsed = Math.max(0, now - drunk.startedAt);
+  const remaining = Math.max(0, drunk.endsAt - now);
+  const raw = Math.min(1, elapsed / rampInMs, remaining / fadeOutMs);
+  const smooth = raw * raw * (3 - 2 * raw);
+  const peak = drunk.category === 'spirit' ? 1.0 : 0.62;
+  return smooth * peak;
+}
 
 export function scaleTableChipPrice(
   basePrice: number,
