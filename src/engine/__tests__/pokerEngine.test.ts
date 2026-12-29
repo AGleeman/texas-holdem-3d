@@ -875,4 +875,43 @@ describe('pokerEngine lifecycle, dealing-only bribe, objection, and beheading', 
     expect(third.category).toBe('spirit');
     expect(third.stabilizeCheat).toBe(true);
   });
+
+  it('skips offline players for dealer/blinds and keeps subsequent hands flowing without stalling', () => {
+    const st = createRoomState('OFFL', 'p1', 'Host', { startingChips: 1000 });
+    joinRoom(st, 'p2', 'OfflineGuy');
+    joinRoom(st, 'p3', 'OnlineFriend');
+    sitDown(st, 'p1', 0);
+    sitDown(st, 'p2', 1);
+    sitDown(st, 'p3', 2);
+    toggleReady(st, 'p1', true);
+    toggleReady(st, 'p3', true);
+    // p2 is NOT ready and disconnects before start
+    markPlayerDisconnected(st, 'p2');
+
+    // startGame succeeds without forcing because offline p2 is skipped
+    expect(startGame(st, 'p1', () => 0.4).ok).toBe(true);
+    expect(st.dealerSeatIndex).not.toBe(1);
+    expect(st.smallBlindSeatIndex).not.toBe(1);
+    expect(st.bigBlindSeatIndex).not.toBe(1);
+    expect(st.seats[1]!.chips).toBe(1000);
+    expect(st.seats[1]!.holeCards).toHaveLength(0);
+    expect(st.seats[1]!.folded).toBe(true);
+    expect(st.seats[1]!.lastActionLabel).toBe('离线观望');
+
+    // Finish hand #1 between p1 & p3, then start hand #2 -> p2 still sits out cleanly
+    const actor = st.seats[st.currentTurnSeatIndex!]!;
+    expect(handleBetAction(st, actor.playerId, 'FOLD').ok).toBe(true);
+    expect(st.street).toBe('SHOWDOWN');
+
+    expect(startNextHand(st, 'p1', () => 0.5).ok).toBe(true);
+    expect(st.handNumber).toBe(2);
+    expect(st.dealerSeatIndex).not.toBe(1);
+    expect(st.smallBlindSeatIndex).not.toBe(1);
+    expect(st.bigBlindSeatIndex).not.toBe(1);
+    expect(st.seats[1]!.chips).toBe(1000);
+
+    // Reconnecting p2 restores online flag immediately for hand #3
+    joinRoom(st, 'p2', 'OfflineGuy');
+    expect(st.seats[1]!.connected).toBe(true);
+  });
 });

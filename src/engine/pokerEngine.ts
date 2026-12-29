@@ -841,6 +841,10 @@ export function rebuyChips(state: RoomState, playerId: string): EngineResult {
   return { ok: true };
 }
 
+function isPlayableSeat(p: SeatPlayer): boolean {
+  return !p.dead && p.chips > 0 && (p.isBot || p.connected);
+}
+
 export function startGame(
   state: RoomState,
   requesterId: string,
@@ -856,9 +860,9 @@ export function startGame(
   if (isHandInProgress(state)) {
     return { ok: false, error: '当前手牌仍在进行中' };
   }
-  const seated = getOccupiedSeats(state).filter((p) => !p.dead && p.chips > 0);
+  const seated = getOccupiedSeats(state).filter(isPlayableSeat);
   if (seated.length < 2) {
-    return { ok: false, error: '至少需要 2 名存活且有筹码的玩家才能开局' };
+    return { ok: false, error: '至少需要 2 名在线存活且有筹码的玩家才能开局' };
   }
   const unready = seated.filter((p) => !p.ready && !p.isBot);
   if (unready.length > 0) {
@@ -897,24 +901,24 @@ export function startNextHand(
       exchangeBodyPartForChips(state, p.playerId);
     }
   }
-  const eligible = getOccupiedSeats(state).filter((p) => !p.dead && p.chips > 0);
+  const eligible = getOccupiedSeats(state).filter(isPlayableSeat);
   if (eligible.length < 2) {
     const waitingCut = getOccupiedSeats(state).some(
-      (p) => !p.dead && p.chips <= 0 && getNextBodyPart(p.bodyParts) !== null
+      (p) => !p.dead && p.chips <= 0 && (p.isBot || p.connected) && getNextBodyPart(p.bodyParts) !== null
     );
     if (waitingCut) {
       return { ok: false, error: '有玩家筹码归零，请先洗切身体部位换取本金后再开启下一手' };
     }
     processBustDeaths(state);
-    return { ok: false, error: '存活玩家不足 2 人' };
+    return { ok: false, error: '在线存活玩家不足 2 人' };
   }
   return beginNewHand(state, rng);
 }
 
 function beginNewHand(state: RoomState, rng: () => number): EngineResult {
-  const eligiblePredicate = (p: SeatPlayer) => !p.dead && p.chips > 0;
+  const eligiblePredicate = isPlayableSeat;
   const eligible = getOccupiedSeats(state).filter(eligiblePredicate);
-  if (eligible.length < 2) return { ok: false, error: '玩家不足 2 人' };
+  if (eligible.length < 2) return { ok: false, error: '在线玩家不足 2 人' };
 
   state.handNumber += 1;
   state.street = 'PREFLOP';

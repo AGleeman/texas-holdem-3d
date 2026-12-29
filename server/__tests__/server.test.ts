@@ -1228,4 +1228,107 @@ describe('WebSocket authoritative poker server', () => {
       if (c1b) await c1b.close();
     }
   });
+
+  it('keeps 3-player game progressing into next hand while an offline player sits out with seat preserved', async () => {
+    srv = createPokerServer({
+      port: 0,
+      host: '127.0.0.1',
+      botDelayMinMs: 20,
+      botDelayMaxMs: 40,
+      disconnectGraceMs: 5000,
+      disconnectTurnTimeoutMs: 60,
+      autoNextHandMs: 80,
+      statsFilePath: null,
+    });
+    const addr = await srv.listen();
+    const port = typeof addr === 'object' && addr ? addr.port : 3001;
+
+    const c1 = await openClient(port);
+    const c2 = await openClient(port);
+    const c3 = await openClient(port);
+    let c2Re: Awaited<ReturnType<typeof openClient>> | null = null;
+
+    try {
+      const id1P = c1.waitFor((m) => m.type === 'IDENTITY', 'c1 ID');
+      c1.send({ type: 'CREATE_ROOM', name: 'P1', playerToken: 'TX-OFF001' });
+      const { roomCode } = await id1P;
+
+      const id2P = c2.waitFor((m) => m.type === 'IDENTITY', 'c2 ID');
+      c2.send({ type: 'JOIN_ROOM', roomCode, name: 'P2', playerToken: 'TX-OFF002' });
+      await id2P;
+
+      const id3P = c3.waitFor((m) => m.type === 'IDENTITY', 'c3 ID');
+      c3.send({ type: 'JOIN_ROOM', roomCode, name: 'P3', playerToken: 'TX-OFF003' });
+      await id3P;
+
+      c1.send({ type: 'SIT_DOWN', seatIndex: 0 });
+      c2.send({ type: 'SIT_DOWN', seatIndex: 1 });
+      c3.send({ type: 'SIT_DOWN', seatIndex: 2 });
+      await c1.waitFor(
+        (m) => m.type === 'ROOM_STATE' && Boolean(m.view.seats[0] && m.view.seats[1] && m.view.seats[2]),
+        '3 seated'
+      );
+
+      c1.send({ type: 'START_GAME', force: true });
+      const h1 = await c1.waitFor(
+        (m) => m.type === 'ROOM_STATE' && m.view.handNumber === 1 && m.view.street === 'PREFLOP',
+        'hand 1 started'
+      );
+
+      // c2 drops offline mid-hand (seat stays reserved for 5s grace window)
+      await c2.close();
+      await c1.waitFor(
+        (m) => m.type === 'ROOM_STATE' && m.view.seats[1]?.connected === false,
+        'c2 marked offline'
+      );
+
+      // Wait or act for online players until hand #1 reaches SHOWDOWN
+      const actTurn = async (view: any) => {
+        if (view.street === 'SHOWDOWN' || view.handNumber >= 2) return;
+        if (view.currentTurnSeatIndex === 0) c1.send({ type: 'BET_ACTION', action: 'FOLD' });
+        else if (view.currentTurnSeatIndex === 2) c3.send({ type: 'BET_ACTION', action: 'FOLD' });
+      };
+      await actTurn(h1.view);
+
+      // Hand #2 MUST auto-start between P1 & P3 while P2 stays reserved offline in seat #2!
+      const h2 = await c1.waitFor(
+        (m) => {
+          if (m.type === 'ROOM_STATE' && m.view.handNumber === 1 && m.view.street === 'PREFLOP') {
+            if (m.view.currentTurnSeatIndex === 0) c1.send({ type: 'BET_ACTION', action: 'FOLD' });
+            else if (m.view.currentTurnSeatIndex === 2) c3.send({ type: 'BET_ACTION', action: 'FOLD' });
+          }
+          return (
+            m.type === 'ROOM_STATE' &&
+            m.view.handNumber === 2 &&
+            m.view.street === 'PREFLOP'
+          );
+        },
+        'hand 2 auto-started with c2 sitting out',
+        4000
+      );
+      expect(h2.view.seats[1]).not.toBeNull();
+      expect(h2.view.seats[1].connected).toBe(false);
+      expect(h2.view.seats[1].lastActionLabel).toBe('离线观望');
+      expect(h2.view.seats[1].folded).toBe(true);
+      expect(h2.view.smallBlindSeatIndex).not.toBe(1);
+      expect(h2.view.bigBlindSeatIndex).not.toBe(1);
+
+      // c2 reconnects and immediately lands back in seat #2 (index 1)!
+      c2Re = await openClient(port);
+      const id2ReP = c2Re.waitFor((m) => m.type === 'IDENTITY', 'c2Re ID');
+      c2Re.send({ type: 'JOIN_ROOM', roomCode, name: 'P2', playerToken: 'TX-OFF002' });
+      await id2ReP;
+      const reState = await c2Re.waitFor(
+        (m) => m.type === 'ROOM_STATE' && m.view.seats[1]?.isSelf === true,
+        'c2 restored to seat #2'
+      );
+      expect(reState.view.seats[1].connected).toBe(true);
+      expect(reState.view.seats[1].seatIndex).toBe(1);
+    } finally {
+      await c1.close();
+      await c2.close();
+      await c3.close();
+      if (c2Re) await c2Re.close();
+    }
+  });
 });

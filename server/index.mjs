@@ -512,7 +512,7 @@ export function createPokerServer(options = {}) {
     }
 
     if (state.street === 'SHOWDOWN') {
-      if (countDealEligiblePlayers(state) >= 2) {
+      if (room.clients.size > 0 && countDealEligiblePlayers(state) >= 2) {
         if (room.autoDealMode === 'SHOWDOWN' && room.autoDealTimer) return;
         clearAutoDeal(room);
         room.autoDealMode = 'SHOWDOWN';
@@ -523,7 +523,7 @@ export function createPokerServer(options = {}) {
           if (!cur) return;
           clearAutoDeal(cur);
           const st = cur.state;
-          if (st.street !== 'SHOWDOWN') return;
+          if (st.street !== 'SHOWDOWN' || cur.clients.size === 0) return;
           if (isRoomExpired(st)) {
             if (closeExpiredRoom(st)) broadcastRoomState(roomCode);
             return;
