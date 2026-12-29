@@ -30,7 +30,8 @@ html, body, #root {
 
 .app-root {
   width: 100%;
-  height: 100%;
+  height: 100vh;
+  height: 100dvh;
   position: relative;
 }
 
@@ -79,15 +80,19 @@ html, body, #root {
   height: 100%;
   background: radial-gradient(circle at 50% 25%, #164e3d 0%, #0b1613 62%, #050a09 100%);
   display: flex;
+  flex-direction: column;
   align-items: center;
-  justify-content: center;
-  padding: 20px;
+  justify-content: flex-start;
+  padding: max(16px, env(safe-area-inset-top)) 14px max(24px, env(safe-area-inset-bottom));
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
 }
 
 .lobby-card {
   width: 100%;
   max-width: 560px;
+  margin: auto 0;
+  flex-shrink: 0;
   background: rgba(15, 23, 42, 0.92);
   border: 1px solid rgba(245, 158, 11, 0.35);
   border-radius: 20px;
@@ -126,6 +131,8 @@ html, body, #root {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
   margin-bottom: 14px;
 }
 .conn-pill {
@@ -331,13 +338,18 @@ html, body, #root {
   z-index: 70;
   background: #000000;
   display: flex;
+  flex-direction: column;
   align-items: center;
-  justify-content: center;
-  padding: 20px;
+  justify-content: flex-start;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: max(16px, env(safe-area-inset-top)) 14px max(20px, env(safe-area-inset-bottom));
 }
 .gameover-card {
   max-width: 460px;
   width: 100%;
+  margin: auto 0;
+  flex-shrink: 0;
   text-align: center;
   border: 1px solid rgba(148, 163, 184, 0.35);
   background: rgba(15, 23, 42, 0.86);
@@ -761,9 +773,11 @@ html, body, #root {
   background: rgba(2, 6, 23, 0.72);
   backdrop-filter: blur(4px);
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: center;
-  padding: 16px;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: max(12px, env(safe-area-inset-top)) 12px max(12px, env(safe-area-inset-bottom));
 }
 
 .modal-card {
@@ -772,7 +786,9 @@ html, body, #root {
   border-radius: 18px;
   padding: 20px 22px;
   width: 100%;
-  max-height: 92vh;
+  margin: auto 0;
+  max-height: calc(100vh - 28px);
+  max-height: calc(100dvh - 28px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
   overflow-y: auto;
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
 }
@@ -1326,6 +1342,12 @@ html, body, #root {
 @media (max-width: 480px) {
   .hide-xs { display: none !important; }
   .top-hud { padding: max(6px, env(safe-area-inset-top)) 8px 6px; gap: 5px; }
+  .hud-left .hud-chip strong {
+    max-width: 110px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .objection-grid { grid-template-columns: 1fr; }
   .offer-cards-row { gap: 8px; }
   .card2d-lg { width: 64px; height: 92px; }
@@ -2192,10 +2214,11 @@ html, body, #root {
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   gap: 18px;
   padding: 78px 16px 150px;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
   background: radial-gradient(circle at 50% 42%, #115e46 0%, #0d2b22 52%, #071310 100%);
 }
 .fallback-center {
