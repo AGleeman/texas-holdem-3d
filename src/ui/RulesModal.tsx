@@ -31,7 +31,7 @@ export const RulesModal: React.FC<RulesModalProps> = ({ onClose }) => {
               <li><strong>贿赂荷官：</strong>专注操控发牌——<strong>指定下张公共牌</strong> / <strong>荷官暗发好牌</strong> / <strong>偷窥暗牌</strong>，<strong>不限回合次数随时可贿赂</strong>（每次同样触发细微破绽）。若本轮有多人同时贿赂荷官，荷官只帮<strong>出价最高者</strong>，并在下一轮开始前把其他人的筹码<strong>悄悄退回</strong>。</li>
               <li><strong>QTE 操作：</strong>电脑端按<strong>空格键</strong>，手机端<strong>直接轻触 QTE 区域或底部按钮</strong>即可触发。</li>
               <li><strong>部位挂钩干扰（卡牌始终清晰）：</strong>缺右手微抖、缺双手抖动+轻度晃动、缺一只脚重度抖动+中度晃动、缺双脚抖动+旋转。</li>
-              <li><strong>出千破绽与干扰：</strong>对局中所有玩家（真人与 AI）都会在背景里随机自动晃动当前拿牌部位（或鼻子／单眼），且全端同步；平时自然晃动<strong>幅度更明显、节奏明显偏慢或偏快</strong>，而真正出千时则是<strong>幅度更轻微、节奏居中</strong>的短促局部微抖。</li>
+              <li><strong>出千破绽与干扰：</strong>每个在座玩家（真人与 AI）都会各自隔几秒独立随机抖动一下当前拿牌部位（或鼻子／单眼），不存在轮流或同步；平时自然抖动<strong>幅度更明显、节奏明显偏慢或偏快</strong>，只有<strong>幅度更轻微、节奏居中</strong>的短促微抖才是真正出千。</li>
             </ul>
           </section>
           <section>

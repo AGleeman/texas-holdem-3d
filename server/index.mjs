@@ -52,7 +52,6 @@ import {
   updatePlayerAppearance,
   useTableProp,
 } from './dist-engine/pokerEngine.js';
-import { getIdleTwitchProfile } from './dist-engine/bodyParts.js';
 import { getPropItem } from './dist-engine/items.js';
 import { decideBotAction, maybeBotCheatOrObject } from './dist-engine/botAi.js';
 import { createStatsStore } from './statsStore.mjs';
@@ -120,8 +119,6 @@ export function createPokerServer(options = {}) {
   const keepaliveMs = options.keepaliveMs ?? 25000;
   const botDelayMinMs = options.botDelayMinMs ?? 850;
   const botDelayMaxMs = options.botDelayMaxMs ?? 1500;
-  const idleTwitchMinMs = options.idleTwitchMinMs ?? 1500;
-  const idleTwitchMaxMs = options.idleTwitchMaxMs ?? 3000;
   const roomCleanupDelayMs = options.roomCleanupDelayMs ?? 10 * 60 * 1000;
   const disconnectGraceMs = options.disconnectGraceMs ?? 120000;
   const disconnectTurnTimeoutMs = options.disconnectTurnTimeoutMs ?? 5000;
@@ -356,7 +353,6 @@ export function createPokerServer(options = {}) {
       lastSeatByPlayer: new Map(),
       parkedPlayers: new Set(),
       parkedTurnNotifiedKey: new Map(),
-      idleTwitchTimer: null,
     };
     rooms.set(code, entry);
     scheduleRoomExpiry(code);
@@ -477,7 +473,6 @@ export function createPokerServer(options = {}) {
       }
     }
     notifyParkedPlayersForRoom(roomCode);
-    scheduleIdleTwitchIfNeeded(roomCode);
   }
 
   function broadcastEvent(roomCode, payload) {
@@ -523,71 +518,6 @@ export function createPokerServer(options = {}) {
     }
   }
 
-  function clearIdleTwitchTimer(room) {
-    if (room.idleTwitchTimer) {
-      clearTimeout(room.idleTwitchTimer);
-      room.idleTwitchTimer = null;
-    }
-  }
-
-  function scheduleIdleTwitchIfNeeded(roomCode) {
-    const room = rooms.get(roomCode);
-    if (!room) return;
-    const st = room.state;
-    const eligible =
-      room.clients.size > 0 &&
-      st.config.allowCheating &&
-      st.street !== 'WAITING' &&
-      st.street !== 'GAME_OVER';
-    const candidates = eligible
-      ? getOccupiedSeats(st).filter(
-          (s) => !s.dead && !s.folded && !s.bossAway && s.holeCards.length > 0
-        )
-      : [];
-    if (!eligible || candidates.length === 0) {
-      clearIdleTwitchTimer(room);
-      return;
-    }
-    if (room.idleTwitchTimer) return;
-    const span = Math.max(0, idleTwitchMaxMs - idleTwitchMinMs);
-    const delay = idleTwitchMinMs + Math.floor(Math.random() * (span + 1));
-    room.idleTwitchTimer = setTimeout(() => {
-      const cur = rooms.get(roomCode);
-      if (!cur) return;
-      cur.idleTwitchTimer = null;
-      const curSt = cur.state;
-      if (
-        cur.clients.size === 0 ||
-        !curSt.config.allowCheating ||
-        curSt.street === 'WAITING' ||
-        curSt.street === 'GAME_OVER'
-      ) {
-        return;
-      }
-      const pool = getOccupiedSeats(curSt).filter(
-        (s) => !s.dead && !s.folded && !s.bossAway && s.holeCards.length > 0
-      );
-      if (pool.length === 0) return;
-      const seat = pool[Math.floor(Math.random() * pool.length)];
-      const variant = Math.random() < 0.5 ? 'slow' : 'fast';
-      const prof = getIdleTwitchProfile(seat.bodyParts, variant);
-      broadcastEvent(roomCode, {
-        type: 'IDLE_TWITCH',
-        twitch: {
-          seatIndex: seat.seatIndex,
-          variant,
-          durationMs: prof.durationMs,
-          amplitude: prof.amplitude,
-          frequency: prof.frequency,
-          missingCount: prof.missingCount,
-          timestamp: Date.now(),
-        },
-      });
-      scheduleIdleTwitchIfNeeded(roomCode);
-    }, delay);
-    if (typeof room.idleTwitchTimer.unref === 'function') room.idleTwitchTimer.unref();
-  }
-
   function clearTurnTimeout(room) {
     if (room.turnTimeoutTimer) {
       clearTimeout(room.turnTimeoutTimer);
@@ -621,7 +551,6 @@ export function createPokerServer(options = {}) {
 
   function clearAllRoomTimers(room) {
     clearBotTimer(room);
-    clearIdleTwitchTimer(room);
     clearTurnTimeout(room);
     clearAutoDeal(room);
     clearExpiryTimer(room);
@@ -956,7 +885,6 @@ export function createPokerServer(options = {}) {
     const st = room.state;
     if (getRoomHumanPresenceCount(room) > 0 || !isRoomRetainedWhenEmpty(st)) return;
     clearBotTimer(room);
-    clearIdleTwitchTimer(room);
     clearTurnTimeout(room);
     clearAutoDeal(room);
     resetRoomToWaiting(st);
@@ -1258,7 +1186,6 @@ export function createPokerServer(options = {}) {
         lastSeatByPlayer: new Map(),
         parkedPlayers: new Set(),
         parkedTurnNotifiedKey: new Map(),
-        idleTwitchTimer: null,
       };
       rooms.set(roomCode, createdRoom);
       meta.roomCode = roomCode;
@@ -1768,7 +1695,6 @@ export function createPokerServer(options = {}) {
             sendToPlayer(pid, { type: 'PARKED_ROOMS_UPDATE', rooms: getParkedRoomSummaries(pid) });
           }
           clearBotTimer(entry);
-          clearIdleTwitchTimer(entry);
           clearTurnTimeout(entry);
           clearAutoDeal(entry);
           resetRoomToWaiting(entry.state, '服主已暂停开放该房间');

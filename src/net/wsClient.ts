@@ -4,7 +4,6 @@ import type {
   BossReturnEvent,
   ClientRoomView,
   DealerNodEvent,
-  IdleTwitchEvent,
   ObjectionResultEvent,
   ParkedRoomSummary,
   PartLossEvent,
@@ -43,7 +42,6 @@ export type ServerMessage =
   | { type: 'ROOM_STATE'; view: ClientRoomView }
   | { type: 'ROOM_LIST'; rooms: PublicRoomSummary[] }
   | { type: 'TWITCH'; twitch: TwitchEvent }
-  | { type: 'IDLE_TWITCH'; twitch: IdleTwitchEvent }
   | { type: 'OBJECTION_EVENT'; event: ObjectionResultEvent }
   | { type: 'DEALER_NOD'; nod: DealerNodEvent }
   | { type: 'PART_LOSS'; partLoss: PartLossEvent }

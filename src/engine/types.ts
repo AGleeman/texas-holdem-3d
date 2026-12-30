@@ -313,16 +313,6 @@ export interface TwitchEvent {
   timestamp: number;
 }
 
-export interface IdleTwitchEvent {
-  seatIndex: number;
-  variant: 'slow' | 'fast';
-  durationMs: number;
-  amplitude: number;
-  frequency: number;
-  missingCount: number;
-  timestamp: number;
-}
-
 export interface DealerNodEvent {
   eventId: string;
   seatIndex: number;

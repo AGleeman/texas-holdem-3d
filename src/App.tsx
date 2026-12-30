@@ -250,13 +250,6 @@ export function App() {
           msg.twitch.amplitude,
           msg.twitch.frequency
         );
-      } else if (msg.type === 'IDLE_TWITCH') {
-        sceneRef.current?.triggerIdleTwitch(
-          msg.twitch.seatIndex,
-          msg.twitch.durationMs,
-          msg.twitch.amplitude,
-          msg.twitch.frequency
-        );
       } else if (msg.type === 'DEALER_NOD') {
         sceneRef.current?.triggerDealerNod();
       } else if (msg.type === 'PART_LOSS') {
