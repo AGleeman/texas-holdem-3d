@@ -47,7 +47,7 @@ export const RulesModal: React.FC<RulesModalProps> = ({ onClose }) => {
               <li><strong>赢家商店与局内互动：</strong>大厅「赢家商店」可用盈利所得的<strong>赢家币</strong>购买道具（赢家币按 1000 筹码基准折算，防高额局刷币）；牌桌内点「互动 / 点酒」也可直接用<strong>筹码</strong>购买（物价随本局开局筹码同比例浮动）——<strong>鲜花</strong>（开心雀跃+花瓣）、<strong>请喝咖啡</strong>（英式优雅端杯姿势）、<strong>泼咖啡</strong>（咖啡渍溅满身变脏）、<strong>臭鸡蛋</strong>（蛋清蛋黄糊身上）、<strong>拖鞋</strong>（砸到头顶挠头）。</li>
               <li><strong>输家免费烈酒：</strong>输钱离场后，下次入座时由服务生免费送上一杯烈酒（伏特加、金酒、威士忌、真露等），提示「可能会为这场牌局加一点好运」，实际喝下后只会<strong>逐渐眩晕约 3 分钟</strong>（无运气加成，2D 卡牌与操作按钮始终清晰可读）。</li>
               <li><strong>鸡尾酒（筹码点单）：</strong>在「酒吧点酒」点马提尼、莫吉托等鸡尾酒后，<strong>服务生会端酒送到桌边</strong>；饮下后轻微眩晕 <strong>1 分钟</strong>，但期间<strong>出千 QTE 显著稳定</strong>（抖动与晃动大幅减轻、贿赂绿区变宽）。</li>
-              <li><strong>老板键（快捷键 F2）：</strong>顶部可预设切换为<strong>随机报表 / 随机文案 / 最高院案例</strong>；触发后立即离席（不卡住他人牌局），其他玩家会看到绅士一拳放倒捆手拖走；返回时按剩余肢体状况分别以<strong>手脚并用（有手）</strong>、<strong>下蹲蹦（没手有脚）</strong>或<strong>滚动（没手没脚）</strong>回到原座位。</li>
+              <li><strong>老板键（快捷键 F2）：</strong>顶部可预设切换为<strong>随机报表 / 随机文案 / 最高院案例</strong>；触发后立即离席（不卡住他人牌局），若本手已下注或投入盲注，按老板键暂离时将自动返还本手已打出的筹码，其他玩家会看到绅士一拳放倒捆手拖走；返回时按剩余肢体状况分别以<strong>手脚并用（有手）</strong>、<strong>下蹲蹦（没手有脚）</strong>或<strong>滚动（没手没脚）</strong>回到原座位。</li>
             </ul>
           </section>
         </div>

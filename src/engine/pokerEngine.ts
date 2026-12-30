@@ -2247,7 +2247,20 @@ export function setBossAway(
     player.activeSwapSession = null;
     player.activeBribeSession = null;
     player.lastActionLabel = '老板来了·暂离';
+    let refund = 0;
     if (wasInHand) {
+      refund = Math.min(state.pot, Math.max(0, player.totalContribution));
+      if (refund > 0) {
+        player.chips += refund;
+        state.pot -= refund;
+        player.totalContribution = 0;
+        player.streetBet = 0;
+        player.allIn = false;
+        state.currentBet = getOccupiedSeats(state).reduce(
+          (max, s) => Math.max(max, s.streetBet),
+          0
+        );
+      }
       player.folded = true;
       player.actedThisStreet = true;
       if (wasTurn) {
@@ -2259,7 +2272,7 @@ export function setBossAway(
     }
     appendLog(
       state,
-      `${seatLabel(player.seatIndex)} ${player.name} 触发老板键暂离，被绅士一拳放倒捆手拖走！`,
+      `${seatLabel(player.seatIndex)} ${player.name} 触发老板键暂离，被绅士一拳放倒捆手拖走！${refund > 0 ? `（已返还本手筹码 ${refund}）` : ''}`,
       now
     );
     state.updatedAt = now;

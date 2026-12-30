@@ -969,12 +969,26 @@ describe('pokerEngine lifecycle, dealing-only bribe, objection, and beheading', 
     sitDown(st, 'p3', 2);
     expect(startGame(st, 'p1', () => 0.4, true).ok).toBe(true);
 
-    // Boss Key triggered mid-hand -> instant fold & bossAway event, other 2 players continue!
+    // Have p1 raise to 150 first (if it's p1's turn), or test with whichever seat p1 holds
+    if (st.currentTurnSeatIndex === 0) {
+      expect(handleBetAction(st, 'p1', 'RAISE', 150).ok).toBe(true);
+    }
+    const p1ContribBefore = st.seats[0]!.totalContribution;
+    const potBeforeAway = st.pot;
+
+    // Boss Key triggered mid-hand -> instant refund of p1's contributed chips, other 2 players continue!
     const awayRes = setBossAway(st, 'p1', true);
     expect(awayRes.ok).toBe(true);
     expect(awayRes.effects?.bossAway?.seatIndex).toBe(0);
     expect(st.seats[0]!.bossAway).toBe(true);
     expect(st.seats[0]!.folded).toBe(true);
+    expect(st.seats[0]!.chips).toBe(1000);
+    expect(st.seats[0]!.totalContribution).toBe(0);
+    expect(st.seats[0]!.streetBet).toBe(0);
+    expect(st.pot).toBe(potBeforeAway - p1ContribBefore);
+    const maxRemainingStreetBet = Math.max(st.seats[1]!.streetBet, st.seats[2]!.streetBet);
+    expect(st.currentBet).toBe(maxRemainingStreetBet);
+    expect(st.seats[0]!.chips + st.seats[1]!.chips + st.seats[2]!.chips + st.pot).toBe(3000);
     expect(st.street).toBe('PREFLOP');
     expect(st.currentTurnSeatIndex).not.toBe(0);
 
