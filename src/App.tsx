@@ -1168,6 +1168,7 @@ export function App() {
               const lastBot = [...view.seats].reverse().find((s) => s?.isBot);
               if (lastBot) activeClientRef.current?.send({ type: 'REMOVE_BOT', seatIndex: lastBot.seatIndex });
             }}
+            onShuffleBots={() => activeClientRef.current?.send({ type: 'SHUFFLE_BOTS' })}
             onUpdateConfig={(partial) => activeClientRef.current?.send({ type: 'UPDATE_CONFIG', config: partial })}
             onRebuy={() => activeClientRef.current?.send({ type: 'REBUY' })}
             onExchangeBodyPart={() => activeClientRef.current?.send({ type: 'EXCHANGE_BODY_PART' })}

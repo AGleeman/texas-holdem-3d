@@ -12,6 +12,7 @@ interface ActionBarProps {
   onStartGame: (force?: boolean) => void;
   onAddBot: () => void;
   onRemoveLastBot: () => void;
+  onShuffleBots?: () => void;
   onUpdateConfig: (partial: Partial<RoomConfig>) => void;
   onRebuy: () => void;
   onExchangeBodyPart: () => void;
@@ -35,6 +36,7 @@ export const ActionBar: React.FC<ActionBarProps> = ({
   onStartGame,
   onAddBot,
   onRemoveLastBot,
+  onShuffleBots,
   onUpdateConfig,
   onRebuy,
   onExchangeBodyPart,
@@ -405,9 +407,16 @@ export const ActionBar: React.FC<ActionBarProps> = ({
                   + 添加 AI
                 </button>
                 {botCount > 0 && (
-                  <button className="btn btn-ghost btn-sm" onClick={onRemoveLastBot}>
-                    - 移除 AI
-                  </button>
+                  <>
+                    {onShuffleBots && (
+                      <button className="btn btn-secondary btn-sm" onClick={onShuffleBots}>
+                        换 AI
+                      </button>
+                    )}
+                    <button className="btn btn-ghost btn-sm" onClick={onRemoveLastBot}>
+                      - 移除 AI
+                    </button>
+                  </>
                 )}
               </>
             )}
@@ -434,9 +443,16 @@ export const ActionBar: React.FC<ActionBarProps> = ({
                   + 添加 AI
                 </button>
                 {botCount > 0 && (
-                  <button className="btn btn-ghost btn-sm" onClick={onRemoveLastBot}>
-                    - 移除 AI
-                  </button>
+                  <>
+                    {onShuffleBots && (
+                      <button className="btn btn-secondary btn-sm" onClick={onShuffleBots}>
+                        换 AI
+                      </button>
+                    )}
+                    <button className="btn btn-ghost btn-sm" onClick={onRemoveLastBot}>
+                      - 移除 AI
+                    </button>
+                  </>
                 )}
                 <button
                   className="btn btn-ghost btn-sm"
@@ -486,9 +502,16 @@ export const ActionBar: React.FC<ActionBarProps> = ({
                   + 添加 AI
                 </button>
                 {botCount > 0 && (
-                  <button className="btn btn-ghost btn-sm" onClick={onRemoveLastBot}>
-                    - 移除 AI
-                  </button>
+                  <>
+                    {onShuffleBots && (
+                      <button className="btn btn-secondary btn-sm" onClick={onShuffleBots}>
+                        换 AI
+                      </button>
+                    )}
+                    <button className="btn btn-ghost btn-sm" onClick={onRemoveLastBot}>
+                      - 移除 AI
+                    </button>
+                  </>
                 )}
               </>
             )}

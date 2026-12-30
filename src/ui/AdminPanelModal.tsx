@@ -73,6 +73,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
   const [createTurnSec, setCreateTurnSec] = useState('30');
   const [createDurationMin, setCreateDurationMin] = useState('0');
   const [createBotCount, setCreateBotCount] = useState('0');
+  const [createBotRotateMin, setCreateBotRotateMin] = useState('15');
   const [createPersistent, setCreatePersistent] = useState(true);
   const [createPaused, setCreatePaused] = useState(false);
   const [createAutoDeal, setCreateAutoDeal] = useState(true);
@@ -191,7 +192,10 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
 
   const handlePatchRoom = async (
     code: string,
-    payload: { config?: Partial<RoomConfig>; action?: 'reset' | 'add_bot' | 'clear_bots' | 'pause' | 'resume' }
+    payload: {
+      config?: Partial<RoomConfig>;
+      action?: 'reset' | 'add_bot' | 'clear_bots' | 'shuffle_bots' | 'pause' | 'resume';
+    }
   ) => {
     setError(null);
     setNotice(null);
@@ -211,6 +215,8 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
           ? `已暂停开放房间 ${code}（配置已保存保留）`
           : payload.action === 'resume'
           ? `已恢复开放房间 ${code}`
+          : payload.action === 'shuffle_bots'
+          ? `已更换房间 ${code} 内的 AI`
           : `已更新并保存房间 ${code}`;
       setNotice(msg);
       setEditingCode(null);
@@ -287,6 +293,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
             allowCheating: createAllowCheat,
             aiCatchLevel: createAiCatch,
             maxCarryoverRatio: Number(createCarryCap),
+            botRotateMinutes: Math.max(0, Number(createBotRotateMin) || 0),
           },
         }),
       });
@@ -421,6 +428,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                             ? `带入上限 ${Math.round((r.config.maxCarryoverRatio ?? 0.5) * 100)}%`
                             : '禁止带入'}
                           {' · '}{r.config.durationMinutes > 0 ? `限时 ${r.config.durationMinutes}分` : '不限时'}
+                          {(r.config.botRotateMinutes ?? 0) > 0 ? ` · AI每${r.config.botRotateMinutes}分换人` : ''}
                         </div>
 
                         <div className="admin-room-actions">
@@ -459,13 +467,22 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                             +AI
                           </button>
                           {r.botCount > 0 && (
-                            <button
-                              type="button"
-                              className="btn btn-ghost btn-xs"
-                              onClick={() => void handlePatchRoom(r.roomCode, { action: 'clear_bots' })}
-                            >
-                              清AI
-                            </button>
+                            <>
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-xs"
+                                onClick={() => void handlePatchRoom(r.roomCode, { action: 'shuffle_bots' })}
+                              >
+                                换AI
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-xs"
+                                onClick={() => void handlePatchRoom(r.roomCode, { action: 'clear_bots' })}
+                              >
+                                清AI
+                              </button>
+                            </>
                           )}
                           <button
                             type="button"
@@ -594,6 +611,21 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                                   <option value="1">最多 100%</option>
                                 </select>
                               </label>
+                              <label>
+                                AI 定时换人（分，0=不轮换）
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={240}
+                                  value={editDraft.botRotateMinutes ?? 0}
+                                  onChange={(e) =>
+                                    setEditDraft((d) => ({
+                                      ...d,
+                                      botRotateMinutes: Number(e.target.value),
+                                    }))
+                                  }
+                                />
+                              </label>
                             </div>
                             <div className="admin-checks-row">
                               <label className="check-label">
@@ -688,6 +720,10 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                 <label>
                   预置 AI 数量（0–4）
                   <input type="number" min={0} max={4} value={createBotCount} onChange={(e) => setCreateBotCount(e.target.value)} />
+                </label>
+                <label>
+                  AI 定时换人（分，0=不轮换）
+                  <input type="number" min={0} max={240} value={createBotRotateMin} onChange={(e) => setCreateBotRotateMin(e.target.value)} />
                 </label>
                 <label>
                   AI 抓出千等级

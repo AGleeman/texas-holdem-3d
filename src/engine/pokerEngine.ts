@@ -37,6 +37,7 @@ import {
   pickRandomSpirit,
   scaleTableChipPrice,
 } from './items.js';
+import { pickRandomBotPersona } from './botAi.js';
 import type {
   BetActionType,
   BodyPartKey,
@@ -77,7 +78,14 @@ export const DEFAULT_ROOM_CONFIG: RoomConfig = {
   aiCatchLevel: 'medium',
   maxCarryoverRatio: 0.5,
   paused: false,
+  botRotateMinutes: 0,
 };
+
+function normalizeBotRotateMinutes(raw: unknown): number {
+  const num = Math.floor(Number(raw));
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  return Math.max(1, Math.min(240, num));
+}
 
 function normalizeAiCatchLevel(raw: unknown): AiCatchLevel {
   if (raw === 'low' || raw === 'medium' || raw === 'high') return raw;
@@ -175,6 +183,12 @@ export function createRoomState(
     partialConfig?.maxCarryoverRatio !== undefined
       ? normalizeMaxCarryoverRatio(partialConfig.maxCarryoverRatio)
       : DEFAULT_ROOM_CONFIG.maxCarryoverRatio;
+  const botRotateMinutes =
+    partialConfig?.botRotateMinutes !== undefined
+      ? normalizeBotRotateMinutes(partialConfig.botRotateMinutes)
+      : persistent
+      ? 15
+      : 0;
   const config: RoomConfig = {
     roomName,
     startingChips,
@@ -189,6 +203,7 @@ export function createRoomState(
     aiCatchLevel,
     maxCarryoverRatio,
     paused: Boolean(partialConfig?.paused ?? false),
+    botRotateMinutes,
   };
   const state: RoomState = {
     roomCode,
@@ -230,6 +245,7 @@ export function createRoomState(
     autoDealAt: null,
     turnDeadlineAt: null,
     turnSeq: 0,
+    lastBotRotateAt: now,
   };
   appendLog(state, `${state.members[hostPlayerId].name} 创建了房间 ${roomCode}`, now);
   return state;
@@ -565,17 +581,24 @@ export function toggleReady(state: RoomState, playerId: string, ready?: boolean)
   return { ok: true };
 }
 
-const BOT_NAMES = ['小王', '小张', '小江', '小姚', '小林', '小李', '小赵', '小邓', '小胡', '小习'];
-
-export function addBot(state: RoomState, requesterId: string, preferredSeat?: number): EngineResult {
+export function addBot(
+  state: RoomState,
+  requesterId: string,
+  preferredSeat?: number,
+  rng: () => number = Math.random
+): EngineResult {
   const canSelfManage = state.config.persistent && Boolean(state.members[requesterId]);
   if (requesterId !== state.hostPlayerId && !canSelfManage) {
     return { ok: false, error: '仅房主可添加机器人' };
   }
-  return addBotAsAdmin(state, preferredSeat);
+  return addBotAsAdmin(state, preferredSeat, rng);
 }
 
-export function addBotAsAdmin(state: RoomState, preferredSeat?: number): EngineResult {
+export function addBotAsAdmin(
+  state: RoomState,
+  preferredSeat?: number,
+  rng: () => number = Math.random
+): EngineResult {
   if (isHandInProgress(state) || state.street === 'GAME_OVER') {
     return { ok: false, error: '请在本手结束后添加 AI' };
   }
@@ -592,13 +615,16 @@ export function addBotAsAdmin(state: RoomState, preferredSeat?: number): EngineR
     seatIndex = state.seats.findIndex((s) => s === null);
   }
   if (seatIndex === -1) return { ok: false, error: '牌桌已坐满 10 人' };
-  const botName = BOT_NAMES[seatIndex % BOT_NAMES.length];
+  const usedNames = new Set(getOccupiedSeats(state).map((s) => s.name));
+  const persona = pickRandomBotPersona(usedNames, undefined, rng);
+  const botName = persona.name;
   const botAppearance = getDefaultSeatAppearance(seatIndex);
   state.seats[seatIndex] = {
     seatIndex,
     playerId: makeId('bot'),
     name: botName,
     isBot: true,
+    botStyleId: persona.id,
     connected: true,
     ready: true,
     chips: state.config.startingChips,
@@ -650,6 +676,48 @@ export function removeBot(state: RoomState, requesterId: string, seatIndex: numb
   state.seats[seatIndex] = null;
   appendLog(state, `移除了机器人 ${seat.name}`);
   return { ok: true };
+}
+
+export function rotateBots(
+  state: RoomState,
+  rng: () => number = Math.random,
+  now: number = Date.now()
+): EngineResult<{ rotatedCount: number }> {
+  if (isHandInProgress(state) || state.street === 'GAME_OVER') {
+    return { ok: false, error: '请在本手结束后切换 AI' };
+  }
+  const bots = getOccupiedSeats(state).filter((s) => s.isBot && !s.dead);
+  state.lastBotRotateAt = now;
+  if (bots.length === 0) {
+    return { ok: true, data: { rotatedCount: 0 } };
+  }
+  const usedNames = new Set(
+    getOccupiedSeats(state)
+      .filter((s) => !s.isBot || s.dead)
+      .map((s) => s.name)
+  );
+  for (const bot of bots) {
+    const prevName = bot.name;
+    const next = pickRandomBotPersona(usedNames, new Set([prevName]), rng);
+    usedNames.add(next.name);
+    bot.name = next.name;
+    bot.botStyleId = next.id;
+    appendLog(state, `${seatLabel(bot.seatIndex)} ${prevName} 离桌休息，${next.name} 顶替入座`, now);
+  }
+  state.updatedAt = now;
+  return { ok: true, data: { rotatedCount: bots.length } };
+}
+
+export function shuffleBots(
+  state: RoomState,
+  requesterId: string,
+  rng: () => number = Math.random
+): EngineResult<{ rotatedCount: number }> {
+  const canSelfManage = state.config.persistent && Boolean(state.members[requesterId]);
+  if (requesterId !== state.hostPlayerId && !canSelfManage) {
+    return { ok: false, error: '仅房主可更换机器人' };
+  }
+  return rotateBots(state, rng);
 }
 
 export function adminUpdateConfig(state: RoomState, partial: Partial<RoomConfig>): EngineResult {
@@ -707,6 +775,10 @@ export function adminUpdateConfig(state: RoomState, partial: Partial<RoomConfig>
   }
   if (partial.paused !== undefined) {
     state.config.paused = Boolean(partial.paused);
+  }
+  if (partial.botRotateMinutes !== undefined) {
+    state.config.botRotateMinutes = normalizeBotRotateMinutes(partial.botRotateMinutes);
+    state.lastBotRotateAt = Date.now();
   }
   if (partial.durationMinutes !== undefined) {
     const raw = Math.floor(Number(partial.durationMinutes));
@@ -852,6 +924,10 @@ export function updateConfig(
     state.config.turnTimeoutSeconds =
       Number.isFinite(raw) && raw > 0 ? Math.max(5, Math.min(300, raw)) : 0;
   }
+  if (partial.botRotateMinutes !== undefined) {
+    state.config.botRotateMinutes = normalizeBotRotateMinutes(partial.botRotateMinutes);
+    state.lastBotRotateAt = Date.now();
+  }
   if (partial.roomName !== undefined) {
     const fallback = state.members[state.hostPlayerId]?.name || '房主';
     const nextRoomName = sanitizeRoomName(partial.roomName, fallback);
@@ -960,6 +1036,12 @@ function beginNewHand(state: RoomState, rng: () => number): EngineResult {
   const eligiblePredicate = isPlayableSeat;
   const eligible = getOccupiedSeats(state).filter(eligiblePredicate);
   if (eligible.length < 2) return { ok: false, error: '在线玩家不足 2 人' };
+
+  const rotMin = state.config.botRotateMinutes ?? 0;
+  const nowStart = Date.now();
+  if (rotMin > 0 && nowStart - state.lastBotRotateAt >= rotMin * 60_000) {
+    rotateBots(state, rng, nowStart);
+  }
 
   state.handNumber += 1;
   state.street = 'PREFLOP';

@@ -27,6 +27,7 @@ import {
   resolveCheatSwap,
   serveFreeSpirit,
   setBossAway,
+  shuffleBots,
   sitDown,
   specifyBribeDeal,
   standUp,
@@ -510,6 +511,9 @@ export class LocalGameClient implements GameTransport {
         break;
       case 'REMOVE_BOT':
         res = removeBot(st, pid, Number(payload.seatIndex));
+        break;
+      case 'SHUFFLE_BOTS':
+        res = shuffleBots(st, pid);
         break;
       case 'KICK_PLAYER':
         res = kickPlayer(st, pid, Number(payload.seatIndex));

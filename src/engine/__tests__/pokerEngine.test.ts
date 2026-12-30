@@ -18,9 +18,15 @@ import {
   loseNextBodyPart,
 } from '../bodyParts.js';
 import { createDeck, evaluateBestHand, compareHands } from '../pokerEval.js';
-import { getAiCatchProbability, maybeBotCheatOrObject } from '../botAi.js';
+import {
+  BOT_PERSONAS,
+  decideBotAction,
+  getAiCatchProbability,
+  maybeBotCheatOrObject,
+} from '../botAi.js';
 import {
   addBot,
+  addBotAsAdmin,
   adminUpdateConfig,
   buildClientView,
   buildSidePots,
@@ -41,6 +47,7 @@ import {
   resetGame,
   resolveCheatBribe,
   resolveCheatSwap,
+  rotateBots,
   serveFreeSpirit,
   setBossAway,
   setSeatParked,
@@ -1258,5 +1265,68 @@ describe('pokerEngine lifecycle, dealing-only bribe, objection, and beheading', 
     const staleObj = callObjection(st2, 'p2', 0);
     expect(staleObj.ok).toBe(true);
     expect(staleObj.data?.caught).toBe(false);
+  });
+
+  it('defines 10 distinct AI poker personas, assigns randomly without duplicates, and rotates between hands', () => {
+    expect(BOT_PERSONAS).toHaveLength(10);
+    const names = new Set(BOT_PERSONAS.map((p) => p.name));
+    expect(names.size).toBe(10);
+
+    // Tight ambush bot (小林) folds marginal hand facing raise while loose gambler (小王) calls/raises
+    const testSt = createRoomState('STYL', 'p1', 'Human', { startingChips: 1000, smallBlind: 10, bigBlind: 20 });
+    sitDown(testSt, 'p1', 0);
+    addBotAsAdmin(testSt, 1);
+    testSt.street = 'PREFLOP';
+    testSt.pot = 100;
+    testSt.currentBet = 80;
+    testSt.minRaise = 60;
+    testSt.seats[1]!.streetBet = 0;
+    testSt.seats[1]!.holeCards = [
+      { suit: 'S', rank: 9, id: 'S9' },
+      { suit: 'H', rank: 6, id: 'H6' },
+    ];
+    testSt.seats[1]!.botStyleId = 'xiao_lin';
+    testSt.seats[1]!.name = '小林';
+    const linMove = decideBotAction(testSt, 1, () => 0.5);
+    expect(linMove.action).toBe('FOLD');
+
+    testSt.seats[1]!.botStyleId = 'xiao_wang';
+    testSt.seats[1]!.name = '小王';
+    const wangMove = decideBotAction(testSt, 1, () => 0.5);
+    expect(['CALL', 'RAISE', 'ALL_IN']).toContain(wangMove.action);
+
+    // Verify all 10 personas produce valid actions
+    for (const p of BOT_PERSONAS) {
+      testSt.seats[1]!.botStyleId = p.id;
+      testSt.seats[1]!.name = p.name;
+      const move = decideBotAction(testSt, 1, () => 0.5);
+      expect(['FOLD', 'CHECK', 'CALL', 'RAISE', 'ALL_IN']).toContain(move.action);
+    }
+
+    // Adding 10 bots assigns all 10 unique names without duplicates
+    const fullSt = createRoomState('RND1', 'p1', 'Host');
+    for (let i = 0; i < 10; i++) {
+      expect(addBotAsAdmin(fullSt, i, () => (i * 0.13) % 1).ok).toBe(true);
+    }
+    const assigned = new Set(fullSt.seats.filter(Boolean).map((s) => s!.name));
+    expect(assigned.size).toBe(10);
+
+    // ClientSeatView MUST NOT expose botStyleId
+    const clientView = buildClientView(fullSt, 'p1');
+    expect((clientView.seats[0] as unknown as Record<string, unknown>).botStyleId).toBeUndefined();
+
+    // Periodic rotation changes bot name/style on WAITING & on beginNewHand when interval elapsed
+    const rotSt = createRoomState('ROT1', 'p1', 'Host', { persistent: true, botRotateMinutes: 10 });
+    sitDown(rotSt, 'p1', 0);
+    expect(addBotAsAdmin(rotSt, 1, () => 0.2).ok).toBe(true);
+    const name1 = rotSt.seats[1]!.name;
+    expect(rotateBots(rotSt, () => 0.5).ok).toBe(true);
+    const name2 = rotSt.seats[1]!.name;
+    expect(name2).not.toBe(name1);
+
+    // Force elapsed >= botRotateMinutes and verify startGame auto-rotates before dealing
+    rotSt.lastBotRotateAt = Date.now() - 11 * 60_000;
+    expect(startGame(rotSt, 'p1', () => 0.7, true).ok).toBe(true);
+    expect(rotSt.seats[1]!.name).not.toBe(name2);
   });
 });

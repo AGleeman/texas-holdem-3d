@@ -216,6 +216,8 @@ export interface RoomConfig {
   maxCarryoverRatio: number;
   /** Paused by server owner: config preserved on disk, hidden & closed to new joins */
   paused?: boolean;
+  /** Interval (minutes) to rotate AI bot names/styles between hands (0 = disabled) */
+  botRotateMinutes?: number;
 }
 
 export interface SeatPlayer {
@@ -223,6 +225,7 @@ export interface SeatPlayer {
   playerId: string;
   name: string;
   isBot: boolean;
+  botStyleId?: string;
   connected: boolean;
   ready: boolean;
   chips: number;
@@ -358,6 +361,7 @@ export interface RoomState {
   autoDealAt: number | null;
   turnDeadlineAt: number | null;
   turnSeq: number;
+  lastBotRotateAt: number;
 }
 
 export interface ClientSeatView {
@@ -365,6 +369,7 @@ export interface ClientSeatView {
   playerId: string;
   name: string;
   isBot: boolean;
+  botStyleId?: string;
   connected: boolean;
   ready: boolean;
   chips: number;

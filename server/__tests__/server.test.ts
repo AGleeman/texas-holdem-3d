@@ -1662,4 +1662,81 @@ describe('WebSocket authoritative poker server', () => {
       await cPeerB.close();
     }
   });
+
+  it('auto-rotates persistent room AI bots periodically and supports admin shuffle_bots', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'holdem-botrot-'));
+    const adminFile = path.join(tmpDir, 'admin-config.json');
+    const roomsFile = path.join(tmpDir, 'persistent-rooms.json');
+
+    srv = createPokerServer({
+      port: 0,
+      host: '127.0.0.1',
+      statsFilePath: null,
+      seedDefaultRoom: true,
+      adminPassword: 'pw1234',
+      adminConfigFilePath: adminFile,
+      persistentRoomsFilePath: roomsFile,
+      botRotateIntervalMs: 120,
+    });
+    const addr = await srv.listen();
+    const port = typeof addr === 'object' && addr ? addr.port : 3001;
+
+    const c1 = await openClient(port);
+
+    try {
+      const id1P = c1.waitFor((m) => m.type === 'IDENTITY', 'c1 ID');
+      c1.send({ type: 'JOIN_ROOM', roomCode: 'MAIN', name: 'Observer', playerToken: 'TX-ROT001' });
+      await id1P;
+
+      c1.send({ type: 'ADD_BOT' });
+      const firstBotState = await c1.waitFor(
+        (m) => m.type === 'ROOM_STATE' && m.view.roomCode === 'MAIN' && m.view.seats.some((s: any) => s?.isBot),
+        'first bot seated'
+      );
+      const initialBotName = firstBotState.view.seats.find((s: any) => s?.isBot).name;
+
+      // Timer should automatically rotate the bot name while waiting
+      const rotatedState = await c1.waitFor(
+        (m) =>
+          m.type === 'ROOM_STATE' &&
+          m.view.roomCode === 'MAIN' &&
+          m.view.seats.some((s: any) => s?.isBot && s.name !== initialBotName),
+        'bot auto rotated by timer',
+        2500
+      );
+      const rotatedBotName = rotatedState.view.seats.find((s: any) => s?.isBot).name;
+      expect(rotatedBotName).not.toBe(initialBotName);
+
+      // Admin shuffle_bots immediately switches the bot to a new persona
+      const login = await (
+        await fetch(`http://127.0.0.1:${port}/api/admin/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ password: 'pw1234' }),
+        })
+      ).json();
+      const headers = { 'Content-Type': 'application/json', 'X-Admin-Token': login.token };
+
+      const shuffledStateP = c1.waitFor(
+        (m) =>
+          m.type === 'ROOM_STATE' &&
+          m.view.roomCode === 'MAIN' &&
+          m.view.seats.some((s: any) => s?.isBot && s.name !== rotatedBotName),
+        'bot shuffled by admin',
+        2000
+      );
+      const patchRes = await (
+        await fetch(`http://127.0.0.1:${port}/api/admin/rooms/MAIN`, {
+          method: 'PATCH',
+          headers,
+          body: JSON.stringify({ action: 'shuffle_bots' }),
+        })
+      ).json();
+      expect(patchRes.ok).toBe(true);
+      await shuffledStateP;
+    } finally {
+      await c1.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

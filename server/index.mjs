@@ -37,9 +37,11 @@ import {
   resetRoomToWaiting,
   resolveCheatBribe,
   resolveCheatSwap,
+  rotateBots,
   serveFreeSpirit,
   setBossAway,
   setSeatParked,
+  shuffleBots,
   sitDown,
   specifyBribeDeal,
   standUp,
@@ -125,6 +127,7 @@ export function createPokerServer(options = {}) {
   const autoDealWaitMs = options.autoDealWaitMs ?? 4000;
   const autoNextHandMs = options.autoNextHandMs ?? 5000;
   const humanTurnTimeoutMs = options.humanTurnTimeoutMs ?? null;
+  const botRotateIntervalMs = options.botRotateIntervalMs ?? null;
   const statsFilePath =
     options.statsFilePath !== undefined
       ? options.statsFilePath
@@ -353,9 +356,11 @@ export function createPokerServer(options = {}) {
       lastSeatByPlayer: new Map(),
       parkedPlayers: new Set(),
       parkedTurnNotifiedKey: new Map(),
+      botRotateTimer: null,
     };
     rooms.set(code, entry);
     scheduleRoomExpiry(code);
+    scheduleBotRotateIfNeeded(code);
     return entry;
   }
 
@@ -518,6 +523,46 @@ export function createPokerServer(options = {}) {
     }
   }
 
+  function clearBotRotateTimer(room) {
+    if (room.botRotateTimer) {
+      clearTimeout(room.botRotateTimer);
+      room.botRotateTimer = null;
+    }
+  }
+
+  function scheduleBotRotateIfNeeded(roomCode) {
+    const room = rooms.get(roomCode);
+    if (!room) return;
+    clearBotRotateTimer(room);
+    const intervalMs =
+      botRotateIntervalMs !== null
+        ? botRotateIntervalMs
+        : Math.max(0, Number(room.state.config.botRotateMinutes || 0)) * 60_000;
+    if (intervalMs <= 0 || room.state.config.paused || room.state.street === 'GAME_OVER') return;
+    const hasBots = getOccupiedSeats(room.state).some((s) => s.isBot && !s.dead);
+    if (!hasBots) return;
+    const last = room.state.lastBotRotateAt || Date.now();
+    const delay = Math.max(40, last + intervalMs - Date.now());
+    room.botRotateTimer = setTimeout(() => {
+      const cur = rooms.get(roomCode);
+      if (!cur) return;
+      cur.botRotateTimer = null;
+      if (
+        !isHandActive(cur.state) &&
+        cur.state.street !== 'GAME_OVER' &&
+        !cur.state.config.paused
+      ) {
+        const res = rotateBots(cur.state);
+        if (res.ok && res.data?.rotatedCount > 0) {
+          broadcastRoomState(roomCode);
+          broadcastLobbyRoomList();
+        }
+      }
+      scheduleBotRotateIfNeeded(roomCode);
+    }, delay);
+    if (typeof room.botRotateTimer.unref === 'function') room.botRotateTimer.unref();
+  }
+
   function clearTurnTimeout(room) {
     if (room.turnTimeoutTimer) {
       clearTimeout(room.turnTimeoutTimer);
@@ -551,6 +596,7 @@ export function createPokerServer(options = {}) {
 
   function clearAllRoomTimers(room) {
     clearBotTimer(room);
+    clearBotRotateTimer(room);
     clearTurnTimeout(room);
     clearAutoDeal(room);
     clearExpiryTimer(room);
@@ -697,6 +743,7 @@ export function createPokerServer(options = {}) {
         state.turnDeadlineAt = null;
         broadcastRoomState(roomCode);
       }
+      scheduleBotRotateIfNeeded(roomCode);
     }
   }
 
@@ -1186,6 +1233,7 @@ export function createPokerServer(options = {}) {
         lastSeatByPlayer: new Map(),
         parkedPlayers: new Set(),
         parkedTurnNotifiedKey: new Map(),
+        botRotateTimer: null,
       };
       rooms.set(roomCode, createdRoom);
       meta.roomCode = roomCode;
@@ -1193,6 +1241,7 @@ export function createPokerServer(options = {}) {
       autoSitPlayerIfRequested(createdRoom, roomCode, token, msg);
       broadcastRoomState(roomCode);
       scheduleRoomExpiry(roomCode);
+      scheduleBotRotateIfNeeded(roomCode);
       scheduleAutoDealIfNeeded(roomCode);
       broadcastLobbyRoomList();
       return;
@@ -1291,9 +1340,15 @@ export function createPokerServer(options = {}) {
         break;
       case 'ADD_BOT':
         res = addBot(state, pid, msg.seatIndex !== undefined ? Number(msg.seatIndex) : undefined);
+        if (res.ok) scheduleBotRotateIfNeeded(roomCode);
         break;
       case 'REMOVE_BOT':
         res = removeBot(state, pid, Number(msg.seatIndex));
+        if (res.ok) scheduleBotRotateIfNeeded(roomCode);
+        break;
+      case 'SHUFFLE_BOTS':
+        res = shuffleBots(state, pid);
+        if (res.ok) scheduleBotRotateIfNeeded(roomCode);
         break;
       case 'KICK_PLAYER': {
         const targetSeatObj = state.seats[Number(msg.seatIndex)];
@@ -1334,6 +1389,7 @@ export function createPokerServer(options = {}) {
         if (res.ok) {
           scheduleRoomExpiry(roomCode);
           scheduleTurnTimeoutIfNeeded(roomCode);
+          scheduleBotRotateIfNeeded(roomCode);
           broadcastLobbyRoomList();
         }
         break;
@@ -1350,7 +1406,10 @@ export function createPokerServer(options = {}) {
         recordHandIfSettled(room);
         room.lastRecordedHand = 0;
         res = resetGame(state, pid);
-        if (res.ok) scheduleRoomExpiry(roomCode);
+        if (res.ok) {
+          scheduleRoomExpiry(roomCode);
+          scheduleBotRotateIfNeeded(roomCode);
+        }
         break;
       case 'EXCHANGE_BODY_PART':
         res = exchangeBodyPartForChips(state, pid);
@@ -1671,6 +1730,12 @@ export function createPokerServer(options = {}) {
               entry.state.seats[i] = null;
             }
           }
+        } else if (parsed.action === 'shuffle_bots') {
+          const rotRes = rotateBots(entry.state);
+          if (!rotRes.ok) {
+            sendJson(res, 400, { ok: false, error: rotRes.error || '无法更换 AI' });
+            return;
+          }
         } else if (parsed.action === 'pause') {
           entry.state.config.paused = true;
           recordHandIfSettled(entry);
@@ -1704,6 +1769,7 @@ export function createPokerServer(options = {}) {
         scheduleRoomExpiry(code);
         scheduleTurnTimeoutIfNeeded(code);
         scheduleAutoDealIfNeeded(code);
+        scheduleBotRotateIfNeeded(code);
         broadcastRoomState(code);
         broadcastLobbyRoomList();
         syncPersistentRoomsToDisk();
