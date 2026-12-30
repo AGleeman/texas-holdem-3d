@@ -210,6 +210,7 @@ export interface SeatPlayer {
   streetBet: number;
   totalContribution: number;
   actedThisStreet: boolean;
+  voluntarilyActedThisHand: boolean;
   unpunishedCheatCount: number;
   cheatedThisStreet: boolean;
   falseObjectedThisHand: boolean;

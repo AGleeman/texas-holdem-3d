@@ -961,6 +961,7 @@ describe('pokerEngine lifecycle, dealing-only bribe, objection, and beheading', 
     parts.leftFoot = false;
     expect(getBossReturnStyle(parts)).toBe('roll');
 
+    // Case A1: 3-player blind-only hand — SB triggers Boss Key before anyone voluntarily acts
     const st = createRoomState('BOSS', 'p1', 'Worker', { startingChips: 1000 });
     joinRoom(st, 'p2', 'PeerA');
     joinRoom(st, 'p3', 'PeerB');
@@ -968,37 +969,113 @@ describe('pokerEngine lifecycle, dealing-only bribe, objection, and beheading', 
     sitDown(st, 'p2', 1);
     sitDown(st, 'p3', 2);
     expect(startGame(st, 'p1', () => 0.4, true).ok).toBe(true);
-
-    // Have p1 raise to 150 first (if it's p1's turn), or test with whichever seat p1 holds
-    if (st.currentTurnSeatIndex === 0) {
-      expect(handleBetAction(st, 'p1', 'RAISE', 150).ok).toBe(true);
-    }
-    const p1ContribBefore = st.seats[0]!.totalContribution;
-    const potBeforeAway = st.pot;
-
-    // Boss Key triggered mid-hand -> instant refund of p1's contributed chips, other 2 players continue!
-    const awayRes = setBossAway(st, 'p1', true);
-    expect(awayRes.ok).toBe(true);
-    expect(awayRes.effects?.bossAway?.seatIndex).toBe(0);
-    expect(st.seats[0]!.bossAway).toBe(true);
-    expect(st.seats[0]!.folded).toBe(true);
-    expect(st.seats[0]!.chips).toBe(1000);
-    expect(st.seats[0]!.totalContribution).toBe(0);
-    expect(st.seats[0]!.streetBet).toBe(0);
-    expect(st.pot).toBe(potBeforeAway - p1ContribBefore);
-    const maxRemainingStreetBet = Math.max(st.seats[1]!.streetBet, st.seats[2]!.streetBet);
-    expect(st.currentBet).toBe(maxRemainingStreetBet);
-    expect(st.seats[0]!.chips + st.seats[1]!.chips + st.seats[2]!.chips + st.pot).toBe(3000);
+    const initialSbSeat = st.smallBlindSeatIndex;
+    const initialSbId = st.seats[initialSbSeat]!.playerId;
+    const awayA1 = setBossAway(st, initialSbId, true, () => 0.55);
+    expect(awayA1.ok).toBe(true);
+    expect(awayA1.effects?.bossAway?.seatIndex).toBe(initialSbSeat);
     expect(st.street).toBe('PREFLOP');
-    expect(st.currentTurnSeatIndex).not.toBe(0);
+    expect(st.handNumber).toBe(1);
+    expect(st.pot).toBe(30);
+    expect(st.seats[initialSbSeat]!.bossAway).toBe(true);
+    expect(st.seats[initialSbSeat]!.folded).toBe(true);
+    expect(st.seats[initialSbSeat]!.chips).toBe(1000);
+    expect(st.seats[initialSbSeat]!.holeCards).toHaveLength(0);
+    expect(st.smallBlindSeatIndex).not.toBe(initialSbSeat);
+    expect(st.bigBlindSeatIndex).not.toBe(initialSbSeat);
+    expect(st.dealerSeatIndex).not.toBe(initialSbSeat);
+    expect(st.seats[0]!.chips + st.seats[1]!.chips + st.seats[2]!.chips + st.pot).toBe(3000);
+    assertDeckInvariant(
+      st.deck,
+      st.seats.filter((s): s is NonNullable<typeof s> => s !== null && s.holeCards.length > 0).map((s) => s.holeCards),
+      st.communityCards,
+      st.riggedCommunityQueue
+    );
+
+    // Case A1 (< 2 playable -> WAITING): 2-player blind-only hand
+    const st2 = createRoomState('BOS2', 'a', 'A', { startingChips: 1000 });
+    joinRoom(st2, 'b', 'B');
+    sitDown(st2, 'a', 0);
+    sitDown(st2, 'b', 1);
+    expect(startGame(st2, 'a', () => 0.3, true).ok).toBe(true);
+    const bbId2 = st2.seats[st2.bigBlindSeatIndex]!.playerId;
+    expect(setBossAway(st2, bbId2, true).ok).toBe(true);
+    expect(st2.street).toBe('WAITING');
+    expect(st2.pot).toBe(0);
+    expect(st2.seats[0]!.chips).toBe(1000);
+    expect(st2.seats[1]!.chips).toBe(1000);
+
+    // Case A2: Unacted BB after another player voluntarily acted -> only BB's blind refunded & folded
+    const st3 = createRoomState('BOS3', 'p1', 'P1', { startingChips: 1000 });
+    joinRoom(st3, 'p2', 'P2');
+    joinRoom(st3, 'p3', 'P3');
+    sitDown(st3, 'p1', 0);
+    sitDown(st3, 'p2', 1);
+    sitDown(st3, 'p3', 2);
+    expect(startGame(st3, 'p1', () => 0.4, true).ok).toBe(true);
+    const utgId3 = st3.seats[st3.currentTurnSeatIndex!]!.playerId;
+    expect(handleBetAction(st3, utgId3, 'CALL').ok).toBe(true);
+    const bbIdx3 = st3.bigBlindSeatIndex;
+    const bbId3 = st3.seats[bbIdx3]!.playerId;
+    const potBeforeA2 = st3.pot;
+    expect(setBossAway(st3, bbId3, true).ok).toBe(true);
+    expect(st3.seats[bbIdx3]!.folded).toBe(true);
+    expect(st3.seats[bbIdx3]!.chips).toBe(1000);
+    expect(st3.seats[bbIdx3]!.totalContribution).toBe(0);
+    expect(st3.pot).toBe(potBeforeA2 - 20);
+    expect(st3.seats[0]!.chips + st3.seats[1]!.chips + st3.seats[2]!.chips + st3.pot).toBe(3000);
+    expect(st3.street).toBe('PREFLOP');
+
+    // Case B: Voluntarily acted -> chips stay in pot, autopilot auto-checks (toCall=0) and auto-folds on raise (toCall>0)
+    const st4 = createRoomState('BOS4', 'p1', 'P1', { startingChips: 1000 });
+    joinRoom(st4, 'p2', 'P2');
+    joinRoom(st4, 'p3', 'P3');
+    sitDown(st4, 'p1', 0);
+    sitDown(st4, 'p2', 1);
+    sitDown(st4, 'p3', 2);
+    expect(startGame(st4, 'p1', () => 0.4, true).ok).toBe(true);
+    // Reach FLOP: UTG calls, SB calls, BB checks
+    expect(handleBetAction(st4, st4.seats[st4.currentTurnSeatIndex!]!.playerId, 'CALL').ok).toBe(true);
+    expect(handleBetAction(st4, st4.seats[st4.currentTurnSeatIndex!]!.playerId, 'CALL').ok).toBe(true);
+    expect(handleBetAction(st4, st4.seats[st4.currentTurnSeatIndex!]!.playerId, 'CHECK').ok).toBe(true);
+    expect(st4.street).toBe('FLOP');
+    expect(st4.pot).toBe(60);
+
+    const awayIdx4 = st4.currentTurnSeatIndex!;
+    const awaySeat4 = st4.seats[awayIdx4]!;
+    const chipsBeforeB = awaySeat4.chips;
+    expect(chipsBeforeB).toBe(980);
+    // Trigger Boss Key on turn with toCall=0 -> stays in pot, auto-CHECKS immediately
+    expect(setBossAway(st4, awaySeat4.playerId, true).ok).toBe(true);
+    expect(awaySeat4.chips).toBe(980);
+    expect(awaySeat4.folded).toBe(false);
+    expect(awaySeat4.lastActionLabel).toBe('老板暂离·过牌');
+    expect(st4.pot).toBe(60);
+    expect(st4.currentTurnSeatIndex).not.toBe(awayIdx4);
+
+    // Next two players check -> advances to TURN, where Boss-Away player auto-CHECKS again
+    expect(handleBetAction(st4, st4.seats[st4.currentTurnSeatIndex!]!.playerId, 'CHECK').ok).toBe(true);
+    expect(handleBetAction(st4, st4.seats[st4.currentTurnSeatIndex!]!.playerId, 'CHECK').ok).toBe(true);
+    expect(st4.street).toBe('TURN');
+    expect(awaySeat4.folded).toBe(false);
+    expect(awaySeat4.lastActionLabel).toBe('老板暂离·过牌');
+    expect(st4.currentTurnSeatIndex).not.toBe(awayIdx4);
+
+    // Next player raises to 60 and third calls 60 -> Boss-Away player faces raise and auto-FOLDS
+    expect(handleBetAction(st4, st4.seats[st4.currentTurnSeatIndex!]!.playerId, 'RAISE', 60).ok).toBe(true);
+    expect(handleBetAction(st4, st4.seats[st4.currentTurnSeatIndex!]!.playerId, 'CALL').ok).toBe(true);
+    expect(awaySeat4.folded).toBe(true);
+    expect(awaySeat4.chips).toBe(980);
+    expect(awaySeat4.lastActionLabel).toBe('老板暂离·弃牌');
+    expect(st4.seats[0]!.chips + st4.seats[1]!.chips + st4.seats[2]!.chips + st4.pot).toBe(3000);
 
     // Remove both hands -> return style should be 'squat'
-    st.seats[0]!.bodyParts.rightHand = false;
-    st.seats[0]!.bodyParts.leftHand = false;
-    const retRes = setBossAway(st, 'p1', false);
+    awaySeat4.bodyParts.rightHand = false;
+    awaySeat4.bodyParts.leftHand = false;
+    const retRes = setBossAway(st4, awaySeat4.playerId, false);
     expect(retRes.ok).toBe(true);
     expect(retRes.effects?.bossReturn?.returnStyle).toBe('squat');
-    expect(st.seats[0]!.bossAway).toBe(false);
-    expect(st.seats[0]!.seatIndex).toBe(0);
+    expect(awaySeat4.bossAway).toBe(false);
+    expect(awaySeat4.seatIndex).toBe(awayIdx4);
   });
 });

@@ -451,6 +451,7 @@ export function sitDown(
     streetBet: 0,
     totalContribution: 0,
     actedThisStreet: isHandInProgress(state),
+    voluntarilyActedThisHand: false,
     unpunishedCheatCount: 0,
     cheatedThisStreet: false,
     falseObjectedThisHand: false,
@@ -506,6 +507,7 @@ function vacateSeat(state: RoomState, playerId: string): EngineResult {
   }
   if (wasActive || wasTurn) {
     checkHandCompletionOrAdvance(state, wasTurn ? seatIdx : null);
+    autoActBossAwayTurns(state);
   }
   return { ok: true };
 }
@@ -605,6 +607,7 @@ export function addBotAsAdmin(state: RoomState, preferredSeat?: number): EngineR
     streetBet: 0,
     totalContribution: 0,
     actedThisStreet: false,
+    voluntarilyActedThisHand: false,
     unpunishedCheatCount: 0,
     cheatedThisStreet: false,
     falseObjectedThisHand: false,
@@ -748,6 +751,7 @@ export function resetRoomToWaiting(state: RoomState, logText?: string): void {
     s.streetBet = 0;
     s.totalContribution = 0;
     s.actedThisStreet = false;
+    s.voluntarilyActedThisHand = false;
     s.unpunishedCheatCount = 0;
     s.cheatedThisStreet = false;
     s.falseObjectedThisHand = false;
@@ -960,6 +964,7 @@ function beginNewHand(state: RoomState, rng: () => number): EngineResult {
     s.streetBet = 0;
     s.totalContribution = 0;
     s.actedThisStreet = false;
+    s.voluntarilyActedThisHand = false;
     s.allIn = false;
     s.unpunishedCheatCount = 0;
     s.cheatedThisStreet = false;
@@ -1070,7 +1075,8 @@ export function handleBetAction(
   state: RoomState,
   playerId: string,
   action: BetActionType,
-  raiseTo?: number
+  raiseTo?: number,
+  isAuto = false
 ): EngineResult {
   if (!isHandInProgress(state)) return { ok: false, error: '当前没有正在进行的手牌' };
   const player = findPlayerSeat(state, playerId);
@@ -1178,8 +1184,12 @@ export function handleBetAction(
     return { ok: false, error: '未知操作' };
   }
 
+  if (!isAuto) {
+    player.voluntarilyActedThisHand = true;
+  }
   state.turnSeq += 1;
   checkHandCompletionOrAdvance(state, player.seatIndex);
+  autoActBossAwayTurns(state);
   return { ok: true };
 }
 
@@ -1199,7 +1209,7 @@ export function handleTurnTimeout(
   }
   const toCall = Math.max(0, state.currentBet - player.streetBet);
   const action: BetActionType = toCall === 0 ? 'CHECK' : 'FOLD';
-  const res = handleBetAction(state, playerId, action);
+  const res = handleBetAction(state, playerId, action, undefined, true);
   if (res.ok) {
     player.lastActionLabel = isOffline
       ? toCall === 0
@@ -1222,6 +1232,32 @@ function getActivePlayers(state: RoomState): SeatPlayer[] {
 
 function getActionablePlayers(state: RoomState): SeatPlayer[] {
   return getActivePlayers(state).filter((p) => !p.allIn);
+}
+
+function autoActBossAwayTurns(state: RoomState): void {
+  let guard = 0;
+  while (isHandInProgress(state) && state.currentTurnSeatIndex !== null && guard < 60) {
+    guard += 1;
+    const turnSeat = state.seats[state.currentTurnSeatIndex];
+    if (!turnSeat || !turnSeat.bossAway || turnSeat.folded || turnSeat.allIn) {
+      break;
+    }
+    const toCall = Math.max(0, state.currentBet - turnSeat.streetBet);
+    if (toCall === 0) {
+      turnSeat.actedThisStreet = true;
+      turnSeat.lastActionLabel = '老板暂离·过牌';
+      appendLog(state, `${seatLabel(turnSeat.seatIndex)} ${turnSeat.name}（老板暂离）自动过牌`);
+    } else {
+      turnSeat.folded = true;
+      turnSeat.actedThisStreet = true;
+      turnSeat.activeSwapSession = null;
+      turnSeat.activeBribeSession = null;
+      turnSeat.lastActionLabel = '老板暂离·弃牌';
+      appendLog(state, `${seatLabel(turnSeat.seatIndex)} ${turnSeat.name}（老板暂离）面对加注自动弃牌`);
+    }
+    state.turnSeq += 1;
+    checkHandCompletionOrAdvance(state, turnSeat.seatIndex);
+  }
 }
 
 function checkHandCompletionOrAdvance(state: RoomState, lastActorSeat: number | null): void {
@@ -1288,7 +1324,7 @@ function resetStreetFlags(state: RoomState): void {
     p.actedThisStreet = false;
     p.cheatedThisStreet = false;
     if (!p.folded && !p.allIn) {
-      p.lastActionLabel = '';
+      p.lastActionLabel = p.bossAway ? '老板暂离·托管' : '';
     }
   }
 }
@@ -1416,6 +1452,7 @@ function finalizeHandSettlement(state: RoomState): void {
   for (const p of getOccupiedSeats(state)) {
     p.streetBet = 0;
     p.actedThisStreet = false;
+    p.voluntarilyActedThisHand = false;
     p.cheatedThisStreet = false;
     p.activeSwapSession = null;
     p.activeBribeSession = null;
@@ -1948,6 +1985,7 @@ export function resetGame(state: RoomState, requesterId: string): EngineResult {
     s.streetBet = 0;
     s.totalContribution = 0;
     s.actedThisStreet = false;
+    s.voluntarilyActedThisHand = false;
     s.unpunishedCheatCount = 0;
     s.cheatedThisStreet = false;
     s.falseObjectedThisHand = false;
@@ -2138,6 +2176,7 @@ export function callObjection(
 
     if (wasInHand) {
       checkHandCompletionOrAdvance(state, wasTurn ? target.seatIndex : null);
+      autoActBossAwayTurns(state);
     }
     if (target.chips <= 0 && (target.folded || !isHandInProgress(state))) {
       processBustDeaths(state);
@@ -2230,7 +2269,8 @@ export function callObjection(
 export function setBossAway(
   state: RoomState,
   playerId: string,
-  away: boolean
+  away: boolean,
+  rng: () => number = Math.random
 ): EngineResult {
   const player = findPlayerSeat(state, playerId);
   if (!player) return { ok: false, error: '请先入座' };
@@ -2243,14 +2283,100 @@ export function setBossAway(
   if (targetAway) {
     player.bossAway = true;
     const wasInHand = isHandInProgress(state) && !player.folded && player.holeCards.length > 0;
-    const wasTurn = state.currentTurnSeatIndex === player.seatIndex;
     player.activeSwapSession = null;
     player.activeBribeSession = null;
-    player.lastActionLabel = '老板来了·暂离';
-    let refund = 0;
-    if (wasInHand) {
-      refund = Math.min(state.pot, Math.max(0, player.totalContribution));
-      if (refund > 0) {
+
+    if (!wasInHand) {
+      player.lastActionLabel = '老板来了·暂离';
+      appendLog(
+        state,
+        `${seatLabel(player.seatIndex)} ${player.name} 触发老板键暂离，被绅士一拳放倒捆手拖走！`,
+        now
+      );
+    } else {
+      const isBlindSeat =
+        player.seatIndex === state.smallBlindSeatIndex ||
+        player.seatIndex === state.bigBlindSeatIndex;
+      const anyVoluntaryAction = getOccupiedSeats(state).some(
+        (s) => s.voluntarilyActedThisHand
+      );
+
+      if (
+        isBlindSeat &&
+        !player.voluntarilyActedThisHand &&
+        state.street === 'PREFLOP' &&
+        !anyVoluntaryAction
+      ) {
+        // Case A1: Blind-only hand — refund all forced blinds and restart hand to re-pick SB/BB
+        for (const s of getOccupiedSeats(state)) {
+          if (s.totalContribution > 0) {
+            s.chips += s.totalContribution;
+            s.totalContribution = 0;
+            s.streetBet = 0;
+            s.allIn = false;
+          }
+          if (s.holeCards.length > 0 && s.handsParticipated > 0) {
+            s.handsParticipated -= 1;
+          }
+        }
+        state.pot = 0;
+        state.deadPotContribution = 0;
+        state.currentBet = 0;
+        state.handNumber = Math.max(0, state.handNumber - 1);
+
+        const remainingPlayable = getOccupiedSeats(state).filter(isPlayableSeat);
+        if (remainingPlayable.length >= 2) {
+          appendLog(
+            state,
+            `${seatLabel(player.seatIndex)} ${player.name} 触发老板键暂离（本手仅下盲注），已取消盲注并重开本手、重新决定大小盲！`,
+            now
+          );
+          beginNewHand(state, rng);
+        } else {
+          state.street = 'WAITING';
+          state.currentTurnSeatIndex = null;
+          state.turnDeadlineAt = null;
+          state.autoDealAt = null;
+          state.communityCards = [];
+          state.riggedCommunityQueue = [];
+          state.deck = [];
+          state.dealerSeatIndex = -1;
+          state.smallBlindSeatIndex = -1;
+          state.bigBlindSeatIndex = -1;
+          state.minRaise = state.config.bigBlind;
+          state.turnSeq += 1;
+          for (const s of getOccupiedSeats(state)) {
+            s.holeCards = [];
+            s.folded = false;
+            s.allIn = false;
+            s.streetBet = 0;
+            s.totalContribution = 0;
+            s.actedThisStreet = false;
+            s.voluntarilyActedThisHand = false;
+            s.unpunishedCheatCount = 0;
+            s.cheatedThisStreet = false;
+            s.falseObjectedThisHand = false;
+            s.peekInfo = null;
+            s.bribeOffer = null;
+            s.bribeSpecifyPending = false;
+            s.activeSwapSession = null;
+            s.activeBribeSession = null;
+            s.lastActionLabel = s.bossAway ? '老板来了·暂离' : s.isBot ? '已准备' : '';
+          }
+          appendLog(
+            state,
+            `${seatLabel(player.seatIndex)} ${player.name} 触发老板键暂离（本手仅下盲注），已退还全部盲注，因在线玩家不足 2 人，牌桌回到等待状态！`,
+            now
+          );
+        }
+      } else if (
+        isBlindSeat &&
+        !player.voluntarilyActedThisHand &&
+        player.totalContribution > 0
+      ) {
+        // Case A2: Unacted blind after another player voluntarily acted — cancel & refund own blind
+        const wasTurn = state.currentTurnSeatIndex === player.seatIndex;
+        const refund = Math.min(state.pot, Math.max(0, player.totalContribution));
         player.chips += refund;
         state.pot -= refund;
         player.totalContribution = 0;
@@ -2260,21 +2386,33 @@ export function setBossAway(
           (max, s) => Math.max(max, s.streetBet),
           0
         );
-      }
-      player.folded = true;
-      player.actedThisStreet = true;
-      if (wasTurn) {
-        state.turnSeq += 1;
-        checkHandCompletionOrAdvance(state, player.seatIndex);
+        player.folded = true;
+        player.actedThisStreet = true;
+        player.lastActionLabel = '老板暂离·退盲';
+        appendLog(
+          state,
+          `${seatLabel(player.seatIndex)} ${player.name} 触发老板键暂离（仅下盲注未行动），已取消并退还盲注 ${refund}！`,
+          now
+        );
+        if (wasTurn) {
+          state.turnSeq += 1;
+          checkHandCompletionOrAdvance(state, player.seatIndex);
+        } else {
+          checkHandCompletionOrAdvance(state, null);
+        }
+        autoActBossAwayTurns(state);
       } else {
-        checkHandCompletionOrAdvance(state, null);
+        // Case B: Voluntarily acted or non-blind seat — autopilot check/fold
+        player.lastActionLabel = '老板暂离·托管';
+        appendLog(
+          state,
+          `${seatLabel(player.seatIndex)} ${player.name} 触发老板键暂离，被绅士一拳放倒捆手拖走（本手托管：无人加注自动过牌，遇加注自动弃牌）！`,
+          now
+        );
+        autoActBossAwayTurns(state);
       }
     }
-    appendLog(
-      state,
-      `${seatLabel(player.seatIndex)} ${player.name} 触发老板键暂离，被绅士一拳放倒捆手拖走！${refund > 0 ? `（已返还本手筹码 ${refund}）` : ''}`,
-      now
-    );
+
     state.updatedAt = now;
     return {
       ok: true,
@@ -2292,7 +2430,12 @@ export function setBossAway(
   }
 
   player.bossAway = false;
-  player.lastActionLabel = isHandInProgress(state) ? '回归待下一手' : '已归位';
+  player.lastActionLabel =
+    isHandInProgress(state) && !player.folded && player.holeCards.length > 0
+      ? '已归位继续本手'
+      : isHandInProgress(state)
+      ? '回归待下一手'
+      : '已归位';
   const returnStyle = getBossReturnStyle(player.bodyParts);
   const styleText =
     returnStyle === 'crawl'
