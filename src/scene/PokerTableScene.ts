@@ -1731,6 +1731,10 @@ export class PokerTableScene {
       ? '已阵亡'
       : seat.bossAway
       ? '老板来了(暂离)'
+      : seat.parked
+      ? seat.isTurn
+        ? '串桌·已催促回来'
+        : '留座串桌中'
       : !seat.isBot && !seat.connected
       ? '已离线'
       : isWaiting

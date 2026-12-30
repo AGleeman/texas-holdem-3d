@@ -82,6 +82,8 @@ export const ScoreboardModal: React.FC<ScoreboardModalProps> = ({ view, onKickSe
                     <td>
                       {!p.isBot && !p.connected ? (
                         <span className="dead-badge">已离线</span>
+                      ) : p.parked ? (
+                        <span className="parked-badge">留座串桌</span>
                       ) : (
                         <span className={p.dead ? 'dead-badge' : 'alive-badge'}>
                           {p.beheaded ? '已砍头' : p.dead ? '已阵亡' : '存活'}

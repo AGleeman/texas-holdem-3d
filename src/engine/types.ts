@@ -57,6 +57,19 @@ export interface BossReturnEvent {
   timestamp: number;
 }
 
+export interface ParkedRoomSummary {
+  roomCode: string;
+  roomName: string;
+  seatIndex: number;
+  street: Street;
+  handNumber: number;
+  pot: number;
+  chips: number;
+  isMyTurn: boolean;
+  toCall: number;
+  currentActorName: string | null;
+}
+
 export type ShopItemId = 'flower' | 'coffee' | 'egg' | 'slipper';
 export type PropItemId = 'flower' | 'coffee' | 'coffee_splash' | 'egg' | 'slipper';
 export type DrinkCategory = 'spirit' | 'cocktail';
@@ -226,6 +239,7 @@ export interface SeatPlayer {
   bodyColor: string;
   hatColor: string;
   bossAway: boolean;
+  parked: boolean;
 }
 
 export interface LobbyMember {
@@ -364,6 +378,7 @@ export interface ClientSeatView {
   bodyColor: string;
   hatColor: string;
   bossAway: boolean;
+  parked: boolean;
 }
 
 export interface NextExchangePartInfo {

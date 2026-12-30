@@ -39,6 +39,7 @@ import {
   resolveCheatSwap,
   serveFreeSpirit,
   setBossAway,
+  setSeatParked,
   sitDown,
   specifyBribeDeal,
   standUp,
@@ -171,6 +172,134 @@ export function createPokerServer(options = {}) {
   /** @type {WeakMap<WebSocket, { playerId: string, roomCode: string | null, isAlive: boolean }>} */
   const socketMeta = new WeakMap();
 
+  /** @type {Map<string, Set<WebSocket>>} */
+  const socketsByPlayer = new Map();
+
+  function bindSocketPlayerId(ws, nextPlayerId) {
+    const meta = socketMeta.get(ws);
+    if (!meta || !nextPlayerId) return;
+    const prevId = meta.playerId;
+    if (prevId && prevId !== nextPlayerId) {
+      const prevSet = socketsByPlayer.get(prevId);
+      if (prevSet) {
+        prevSet.delete(ws);
+        if (prevSet.size === 0) socketsByPlayer.delete(prevId);
+      }
+    }
+    meta.playerId = nextPlayerId;
+    let set = socketsByPlayer.get(nextPlayerId);
+    if (!set) {
+      set = new Set();
+      socketsByPlayer.set(nextPlayerId, set);
+    }
+    set.add(ws);
+  }
+
+  function unbindSocketPlayerId(ws) {
+    const meta = socketMeta.get(ws);
+    if (!meta || !meta.playerId) return;
+    const set = socketsByPlayer.get(meta.playerId);
+    if (set) {
+      set.delete(ws);
+      if (set.size === 0) socketsByPlayer.delete(meta.playerId);
+    }
+  }
+
+  function hasOpenSocketForPlayer(playerId) {
+    const set = socketsByPlayer.get(playerId);
+    if (!set) return false;
+    for (const s of set) {
+      if (s.readyState === WebSocket.OPEN) return true;
+    }
+    return false;
+  }
+
+  function sendToPlayer(playerId, payload) {
+    const set = socketsByPlayer.get(playerId);
+    if (!set) return;
+    for (const s of set) {
+      safeSend(s, payload);
+    }
+  }
+
+  function getRoomHumanPresenceCount(room) {
+    return room.clients.size + (room.parkedPlayers ? room.parkedPlayers.size : 0);
+  }
+
+  function buildParkedRoomSummary(room, playerId) {
+    const st = room.state;
+    const seat = findPlayerSeat(st, playerId);
+    if (!seat) return null;
+    const isMyTurn =
+      isHandActive(st) &&
+      st.currentTurnSeatIndex === seat.seatIndex &&
+      !seat.folded &&
+      !seat.allIn;
+    const toCall = isMyTurn ? Math.max(0, st.currentBet - seat.streetBet) : 0;
+    const turnSeatObj =
+      st.currentTurnSeatIndex !== null ? st.seats[st.currentTurnSeatIndex] : null;
+    const currentActorName = turnSeatObj
+      ? `#${turnSeatObj.seatIndex + 1} ${turnSeatObj.name}`
+      : null;
+    return {
+      roomCode: st.roomCode,
+      roomName: st.roomName || st.roomCode,
+      seatIndex: seat.seatIndex,
+      street: st.street,
+      handNumber: st.handNumber,
+      pot: st.pot,
+      chips: seat.chips,
+      isMyTurn,
+      toCall,
+      currentActorName,
+    };
+  }
+
+  function getParkedRoomSummaries(playerId) {
+    const out = [];
+    for (const room of rooms.values()) {
+      if (!room.parkedPlayers || !room.parkedPlayers.has(playerId)) continue;
+      const summary = buildParkedRoomSummary(room, playerId);
+      if (!summary) {
+        room.parkedPlayers.delete(playerId);
+        room.parkedTurnNotifiedKey?.delete(playerId);
+        continue;
+      }
+      out.push(summary);
+    }
+    return out;
+  }
+
+  function notifyParkedPlayersForRoom(roomCode) {
+    const room = rooms.get(roomCode);
+    if (!room || !room.parkedPlayers || room.parkedPlayers.size === 0) return;
+    for (const pid of Array.from(room.parkedPlayers)) {
+      const summary = buildParkedRoomSummary(room, pid);
+      if (!summary) {
+        room.parkedPlayers.delete(pid);
+        room.parkedTurnNotifiedKey.delete(pid);
+        sendToPlayer(pid, {
+          type: 'PARKED_ROOMS_UPDATE',
+          rooms: getParkedRoomSummaries(pid),
+        });
+        continue;
+      }
+      sendToPlayer(pid, {
+        type: 'PARKED_ROOMS_UPDATE',
+        rooms: getParkedRoomSummaries(pid),
+      });
+      if (summary.isMyTurn) {
+        const turnKey = `${room.state.handNumber}:${room.state.turnSeq}:${summary.seatIndex}`;
+        if (room.parkedTurnNotifiedKey.get(pid) !== turnKey) {
+          room.parkedTurnNotifiedKey.set(pid, turnKey);
+          sendToPlayer(pid, { type: 'PARKED_TURN_ALERT', room: summary });
+        }
+      } else {
+        room.parkedTurnNotifiedKey.delete(pid);
+      }
+    }
+  }
+
   function isHandActive(state) {
     return state.street !== 'WAITING' && state.street !== 'SHOWDOWN' && state.street !== 'GAME_OVER';
   }
@@ -222,6 +351,8 @@ export function createPokerServer(options = {}) {
       cleanupTimer: null,
       lastRecordedHand: 0,
       lastSeatByPlayer: new Map(),
+      parkedPlayers: new Set(),
+      parkedTurnNotifiedKey: new Map(),
     };
     rooms.set(code, entry);
     scheduleRoomExpiry(code);
@@ -236,7 +367,7 @@ export function createPokerServer(options = {}) {
       persistent: Boolean(entry.state.config.persistent),
       paused: Boolean(entry.state.config.paused),
       hostName:
-        entry.clients.size === 0
+        getRoomHumanPresenceCount(entry) === 0
           ? '暂无在线'
           : entry.state.members[entry.state.hostPlayerId]?.name || '服主',
       playerCount: seated.length,
@@ -255,8 +386,8 @@ export function createPokerServer(options = {}) {
     for (const [code, entry] of rooms.entries()) {
       if (entry.state.config.paused) continue;
       const retained = isRoomRetainedWhenEmpty(entry.state, now);
-      if (entry.clients.size === 0 && !retained) continue;
-      if (entry.clients.size === 0 && entry.state.street === 'GAME_OVER' && !entry.state.config.persistent) {
+      if (getRoomHumanPresenceCount(entry) === 0 && !retained) continue;
+      if (getRoomHumanPresenceCount(entry) === 0 && entry.state.street === 'GAME_OVER' && !entry.state.config.persistent) {
         continue;
       }
       const seated = getOccupiedSeats(entry.state);
@@ -264,7 +395,7 @@ export function createPokerServer(options = {}) {
         roomCode: code,
         roomName: entry.state.roomName || `房间 ${code}`,
         hostName:
-          entry.clients.size === 0
+          getRoomHumanPresenceCount(entry) === 0
             ? '暂无在线'
             : entry.state.members[entry.state.hostPlayerId]?.name || '房主',
         playerCount: seated.length,
@@ -341,6 +472,7 @@ export function createPokerServer(options = {}) {
         });
       }
     }
+    notifyParkedPlayersForRoom(roomCode);
   }
 
   function broadcastEvent(roomCode, payload) {
@@ -441,7 +573,7 @@ export function createPokerServer(options = {}) {
       const cur = rooms.get(roomCode);
       if (!cur) return;
       cur.expiryTimer = null;
-      if (cur.clients.size === 0) {
+      if (getRoomHumanPresenceCount(cur) === 0) {
         clearAllRoomTimers(cur);
         rooms.delete(roomCode);
         broadcastLobbyRoomList();
@@ -482,7 +614,7 @@ export function createPokerServer(options = {}) {
 
     if (state.street === 'WAITING') {
       const eligible =
-        room.clients.size > 0 &&
+        getRoomHumanPresenceCount(room) > 0 &&
         countDealEligiblePlayers(state) >= 2 &&
         Boolean(state.config.autoDeal);
       if (!eligible) {
@@ -503,7 +635,7 @@ export function createPokerServer(options = {}) {
         if (!cur) return;
         clearAutoDeal(cur);
         const st = cur.state;
-        if (st.street !== 'WAITING' || !st.config.autoDeal || cur.clients.size === 0) return;
+        if (st.street !== 'WAITING' || !st.config.autoDeal || getRoomHumanPresenceCount(cur) === 0) return;
         if (isRoomExpired(st)) {
           if (closeExpiredRoom(st)) broadcastRoomState(roomCode);
           return;
@@ -523,7 +655,7 @@ export function createPokerServer(options = {}) {
     }
 
     if (state.street === 'SHOWDOWN') {
-      if (room.clients.size > 0 && countDealEligiblePlayers(state) >= 2) {
+      if (getRoomHumanPresenceCount(room) > 0 && countDealEligiblePlayers(state) >= 2) {
         if (room.autoDealMode === 'SHOWDOWN' && room.autoDealTimer) return;
         clearAutoDeal(room);
         room.autoDealMode = 'SHOWDOWN';
@@ -534,7 +666,7 @@ export function createPokerServer(options = {}) {
           if (!cur) return;
           clearAutoDeal(cur);
           const st = cur.state;
-          if (st.street !== 'SHOWDOWN' || cur.clients.size === 0) return;
+          if (st.street !== 'SHOWDOWN' || getRoomHumanPresenceCount(cur) === 0) return;
           if (isRoomExpired(st)) {
             if (closeExpiredRoom(st)) broadcastRoomState(roomCode);
             return;
@@ -580,7 +712,7 @@ export function createPokerServer(options = {}) {
       turnSeat === null ||
       turnSeat === undefined ||
       occupiedCount < 2 ||
-      room.clients.size === 0
+      getRoomHumanPresenceCount(room) === 0
     ) {
       clearTurnTimeout(room);
       if (state.turnDeadlineAt !== null) {
@@ -636,7 +768,7 @@ export function createPokerServer(options = {}) {
         scheduleTurnTimeoutIfNeeded(roomCode);
         return;
       }
-      if (getOccupiedSeats(st).length < 2 || activeRoom.clients.size === 0) {
+      if (getOccupiedSeats(st).length < 2 || getRoomHumanPresenceCount(activeRoom) === 0) {
         st.turnDeadlineAt = null;
         broadcastRoomState(roomCode);
         return;
@@ -661,7 +793,7 @@ export function createPokerServer(options = {}) {
       room.cleanupTimer = null;
     }
     if (room.state.config.persistent || room.state.config.paused) return;
-    if (room.clients.size === 0) {
+    if (getRoomHumanPresenceCount(room) === 0) {
       const remainingToExpiry =
         room.state.expiresAt !== null && room.state.street !== 'GAME_OVER'
           ? Math.max(0, room.state.expiresAt - Date.now()) + 60_000
@@ -669,7 +801,7 @@ export function createPokerServer(options = {}) {
       const delay = Math.max(roomCleanupDelayMs, remainingToExpiry);
       room.cleanupTimer = setTimeout(() => {
         const cur = rooms.get(roomCode);
-        if (cur && cur.clients.size === 0 && !cur.state.config.persistent) {
+        if (cur && getRoomHumanPresenceCount(cur) === 0 && !cur.state.config.persistent) {
           clearAllRoomTimers(cur);
           rooms.delete(roomCode);
           broadcastLobbyRoomList();
@@ -751,7 +883,7 @@ export function createPokerServer(options = {}) {
 
   function resetEmptyTimedRoomToWaiting(room) {
     const st = room.state;
-    if (room.clients.size > 0 || !isRoomRetainedWhenEmpty(st)) return;
+    if (getRoomHumanPresenceCount(room) > 0 || !isRoomRetainedWhenEmpty(st)) return;
     clearBotTimer(room);
     clearTurnTimeout(room);
     clearAutoDeal(room);
@@ -896,6 +1028,59 @@ export function createPokerServer(options = {}) {
     }
   }
 
+  function parkCurrentRoomForSocket(ws) {
+    const meta = socketMeta.get(ws);
+    if (!meta || !meta.roomCode) {
+      return { ok: false, error: '当前不在房间内' };
+    }
+    const roomCode = meta.roomCode;
+    const pid = meta.playerId;
+    const room = rooms.get(roomCode);
+    if (!room) {
+      meta.roomCode = null;
+      return { ok: false, error: '房间已关闭' };
+    }
+    const res = setSeatParked(room.state, pid, true);
+    if (!res.ok) return res;
+    room.parkedPlayers.add(pid);
+    room.parkedTurnNotifiedKey.delete(pid);
+    clearDisconnectTimer(room, pid);
+    if (room.clients.get(pid) === ws) {
+      room.clients.delete(pid);
+    }
+    meta.roomCode = null;
+    broadcastRoomState(roomCode);
+    broadcastLobbyRoomList();
+    return { ok: true, roomCode };
+  }
+
+  function leaveParkedRoomForPlayer(playerId, rawRoomCode) {
+    const roomCode = String(rawRoomCode || '').trim().toUpperCase();
+    const room = rooms.get(roomCode);
+    if (!room || !room.parkedPlayers || !room.parkedPlayers.has(playerId)) {
+      return { ok: false, error: '未在该房间留座' };
+    }
+    room.parkedPlayers.delete(playerId);
+    room.parkedTurnNotifiedKey.delete(playerId);
+    clearDisconnectTimer(room, playerId);
+    recordHandIfSettled(room);
+    recordSeatSessionBeforeExit(room, playerId);
+    maybeBroadcastSackKidnap(room, roomCode, playerId);
+    leaveRoom(room.state, playerId);
+    resetEmptyTimedRoomToWaiting(room);
+    broadcastRoomState(roomCode);
+    scheduleBotTurnIfNeeded(roomCode);
+    scheduleTurnTimeoutIfNeeded(roomCode);
+    scheduleAutoDealIfNeeded(roomCode);
+    scheduleCleanupIfEmpty(roomCode);
+    broadcastLobbyRoomList();
+    sendToPlayer(playerId, {
+      type: 'PARKED_ROOMS_UPDATE',
+      rooms: getParkedRoomSummaries(playerId),
+    });
+    return { ok: true };
+  }
+
   function handleMessage(ws, raw) {
     let msg;
     try {
@@ -915,6 +1100,65 @@ export function createPokerServer(options = {}) {
       return;
     }
 
+    if (type === 'IDENTIFY') {
+      const token =
+        typeof msg.playerToken === 'string' && msg.playerToken.trim()
+          ? msg.playerToken.trim().slice(0, 64)
+          : '';
+      if (token) {
+        bindSocketPlayerId(ws, token);
+        for (const [code, room] of rooms.entries()) {
+          if (!room.parkedPlayers || !room.parkedPlayers.has(token)) continue;
+          clearDisconnectTimer(room, token);
+          let flipped = false;
+          const seat = findPlayerSeat(room.state, token);
+          if (seat && !seat.connected) {
+            seat.connected = true;
+            flipped = true;
+          }
+          const member = room.state.members[token];
+          if (member && !member.connected) {
+            member.connected = true;
+            flipped = true;
+          }
+          if (flipped) {
+            broadcastRoomState(code);
+          }
+        }
+        const summaries = getParkedRoomSummaries(token);
+        safeSend(ws, { type: 'PARKED_ROOMS_UPDATE', rooms: summaries });
+        for (const s of summaries) {
+          if (s.isMyTurn) {
+            safeSend(ws, { type: 'PARKED_TURN_ALERT', room: s });
+          }
+        }
+      }
+      return;
+    }
+
+    if (type === 'PARK_ROOM') {
+      const res = parkCurrentRoomForSocket(ws);
+      if (!res.ok) {
+        sendError(ws, res.error || '无法留座去别桌');
+        return;
+      }
+      safeSend(ws, {
+        type: 'PARKED_ROOM',
+        roomCode: res.roomCode,
+        rooms: getParkedRoomSummaries(meta.playerId),
+      });
+      safeSend(ws, { type: 'ROOM_LIST', rooms: listPublicRooms() });
+      return;
+    }
+
+    if (type === 'LEAVE_PARKED_ROOM') {
+      const res = leaveParkedRoomForPlayer(meta.playerId, msg.roomCode);
+      if (!res.ok) {
+        sendError(ws, res.error || '放弃留座失败');
+      }
+      return;
+    }
+
     if (type === 'LIST_ROOMS') {
       safeSend(ws, { type: 'ROOM_LIST', rooms: listPublicRooms() });
       return;
@@ -923,7 +1167,7 @@ export function createPokerServer(options = {}) {
     if (type === 'CREATE_ROOM') {
       detachSocketFromRoom(ws, true);
       const token = typeof msg.playerToken === 'string' && msg.playerToken.trim() ? msg.playerToken.trim().slice(0, 64) : generatePlayerId();
-      meta.playerId = token;
+      bindSocketPlayerId(ws, token);
       const roomCode = generateRoomCode(rooms);
       const state = createRoomState(roomCode, token, String(msg.name || '玩家'), msg.config || undefined);
       statsStore.ensurePlayer(token, String(msg.name || '玩家'));
@@ -940,6 +1184,8 @@ export function createPokerServer(options = {}) {
         cleanupTimer: null,
         lastRecordedHand: 0,
         lastSeatByPlayer: new Map(),
+        parkedPlayers: new Set(),
+        parkedTurnNotifiedKey: new Map(),
       };
       rooms.set(roomCode, createdRoom);
       meta.roomCode = roomCode;
@@ -968,15 +1214,28 @@ export function createPokerServer(options = {}) {
         room.cleanupTimer = null;
       }
       if (meta.roomCode && meta.roomCode !== code) {
-        detachSocketFromRoom(ws, true);
+        if (msg.parkCurrent === true) {
+          const parkRes = parkCurrentRoomForSocket(ws);
+          if (!parkRes.ok) {
+            sendError(ws, parkRes.error || '无法留座切换');
+            return;
+          }
+        } else {
+          detachSocketFromRoom(ws, true);
+        }
       }
       const token = typeof msg.playerToken === 'string' && msg.playerToken.trim() ? msg.playerToken.trim().slice(0, 64) : meta.playerId;
-      meta.playerId = token;
+      bindSocketPlayerId(ws, token);
       const oldWs = room.clients.get(token);
       if (oldWs && oldWs !== ws) {
         try {
           oldWs.close(4001, 'Replaced by new connection');
         } catch {}
+      }
+      if (room.parkedPlayers.has(token)) {
+        room.parkedPlayers.delete(token);
+        room.parkedTurnNotifiedKey.delete(token);
+        setSeatParked(room.state, token, false);
       }
       room.clients.set(token, ws);
       clearDisconnectTimer(room, token);
@@ -986,6 +1245,10 @@ export function createPokerServer(options = {}) {
       safeSend(ws, { type: 'IDENTITY', playerId: token, roomCode: code });
       autoSitPlayerIfRequested(room, code, token, msg);
       broadcastRoomState(code);
+      safeSend(ws, {
+        type: 'PARKED_ROOMS_UPDATE',
+        rooms: getParkedRoomSummaries(token),
+      });
       scheduleBotTurnIfNeeded(code);
       scheduleTurnTimeoutIfNeeded(code);
       scheduleAutoDealIfNeeded(code);
@@ -1054,6 +1317,14 @@ export function createPokerServer(options = {}) {
             if (tMeta) tMeta.roomCode = null;
             safeSend(targetWs, { type: 'ERROR', error: '你已被房主移出房间' });
             safeSend(targetWs, { type: 'LEFT_ROOM' });
+          } else if (room.parkedPlayers.has(targetId)) {
+            room.parkedPlayers.delete(targetId);
+            room.parkedTurnNotifiedKey.delete(targetId);
+            sendToPlayer(targetId, { type: 'ERROR', error: '你已被房主移出留座房间' });
+            sendToPlayer(targetId, {
+              type: 'PARKED_ROOMS_UPDATE',
+              rooms: getParkedRoomSummaries(targetId),
+            });
           }
         }
         break;
@@ -1406,6 +1677,9 @@ export function createPokerServer(options = {}) {
           for (const clientId of entry.clients.keys()) {
             recordSeatSessionBeforeExit(entry, clientId);
           }
+          for (const parkedId of entry.parkedPlayers) {
+            recordSeatSessionBeforeExit(entry, parkedId);
+          }
           for (const ws of entry.clients.values()) {
             const meta = socketMeta.get(ws);
             if (meta) meta.roomCode = null;
@@ -1413,6 +1687,13 @@ export function createPokerServer(options = {}) {
             safeSend(ws, { type: 'LEFT_ROOM' });
           }
           entry.clients.clear();
+          const ejectedParked = Array.from(entry.parkedPlayers);
+          entry.parkedPlayers.clear();
+          entry.parkedTurnNotifiedKey.clear();
+          for (const pid of ejectedParked) {
+            sendToPlayer(pid, { type: 'ERROR', error: '服主已暂停开放你留座的房间（配置已保留）' });
+            sendToPlayer(pid, { type: 'PARKED_ROOMS_UPDATE', rooms: getParkedRoomSummaries(pid) });
+          }
           clearBotTimer(entry);
           clearTurnTimeout(entry);
           clearAutoDeal(entry);
@@ -1435,6 +1716,9 @@ export function createPokerServer(options = {}) {
         for (const clientId of entry.clients.keys()) {
           recordSeatSessionBeforeExit(entry, clientId);
         }
+        for (const parkedId of entry.parkedPlayers) {
+          recordSeatSessionBeforeExit(entry, parkedId);
+        }
         for (const ws of entry.clients.values()) {
           const meta = socketMeta.get(ws);
           if (meta) meta.roomCode = null;
@@ -1442,8 +1726,15 @@ export function createPokerServer(options = {}) {
           safeSend(ws, { type: 'LEFT_ROOM' });
         }
         entry.clients.clear();
+        const ejectedParked = Array.from(entry.parkedPlayers);
+        entry.parkedPlayers.clear();
+        entry.parkedTurnNotifiedKey.clear();
         clearAllRoomTimers(entry);
         rooms.delete(code);
+        for (const pid of ejectedParked) {
+          sendToPlayer(pid, { type: 'ERROR', error: '服主已关闭你留座的房间' });
+          sendToPlayer(pid, { type: 'PARKED_ROOMS_UPDATE', rooms: getParkedRoomSummaries(pid) });
+        }
         syncPersistentRoomsToDisk();
         broadcastLobbyRoomList();
         sendJson(res, 200, { ok: true });
@@ -1535,6 +1826,7 @@ export function createPokerServer(options = {}) {
       isAlive: true,
     };
     socketMeta.set(ws, meta);
+    bindSocketPlayerId(ws, meta.playerId);
 
     safeSend(ws, { type: 'CONNECTED', serverTime: Date.now() });
 
@@ -1545,7 +1837,41 @@ export function createPokerServer(options = {}) {
     ws.on('message', (data) => handleMessage(ws, data));
 
     ws.on('close', () => {
+      const closedPid = meta.playerId;
+      unbindSocketPlayerId(ws);
       detachSocketFromRoom(ws, false);
+      if (closedPid && !hasOpenSocketForPlayer(closedPid)) {
+        for (const [code, room] of rooms.entries()) {
+          if (!room.parkedPlayers || !room.parkedPlayers.has(closedPid)) continue;
+          markPlayerDisconnected(room.state, closedPid);
+          broadcastRoomState(code);
+          scheduleTurnTimeoutIfNeeded(code);
+          scheduleAutoDealIfNeeded(code);
+          clearDisconnectTimer(room, closedPid);
+          const timer = setTimeout(() => {
+            const cur = rooms.get(code);
+            if (!cur) return;
+            cur.disconnectTimers.delete(closedPid);
+            if (cur.clients.has(closedPid) || hasOpenSocketForPlayer(closedPid)) return;
+            if (!cur.parkedPlayers.has(closedPid)) return;
+            cur.parkedPlayers.delete(closedPid);
+            cur.parkedTurnNotifiedKey.delete(closedPid);
+            recordHandIfSettled(cur);
+            recordSeatSessionBeforeExit(cur, closedPid);
+            maybeBroadcastSackKidnap(cur, code, closedPid);
+            leaveRoom(cur.state, closedPid);
+            resetEmptyTimedRoomToWaiting(cur);
+            broadcastRoomState(code);
+            scheduleBotTurnIfNeeded(code);
+            scheduleTurnTimeoutIfNeeded(code);
+            scheduleAutoDealIfNeeded(code);
+            scheduleCleanupIfEmpty(code);
+            broadcastLobbyRoomList();
+          }, disconnectGraceMs);
+          if (typeof timer.unref === 'function') timer.unref();
+          room.disconnectTimers.set(closedPid, timer);
+        }
+      }
     });
   });
 

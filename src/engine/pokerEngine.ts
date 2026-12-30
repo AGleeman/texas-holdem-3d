@@ -467,6 +467,7 @@ export function sitDown(
     bodyColor: appearance.bodyColor,
     hatColor: appearance.hatColor,
     bossAway: false,
+    parked: false,
   };
   state.seats[seatIndex] = player;
   member.seatIndex = seatIndex;
@@ -623,6 +624,7 @@ export function addBotAsAdmin(state: RoomState, preferredSeat?: number): EngineR
     bodyColor: botAppearance.bodyColor,
     hatColor: botAppearance.hatColor,
     bossAway: false,
+    parked: false,
   };
   appendLog(state, `机器人 ${botName} 加入 ${seatLabel(seatIndex)} 号位`);
   return { ok: true };
@@ -766,6 +768,7 @@ export function resetRoomToWaiting(state: RoomState, logText?: string): void {
     s.tableDrink = null;
     s.drunkEffect = null;
     s.bossAway = false;
+    s.parked = false;
   }
 
   state.updatedAt = Date.now();
@@ -2000,6 +2003,7 @@ export function resetGame(state: RoomState, requesterId: string): EngineResult {
     s.tableDrink = null;
     s.drunkEffect = null;
     s.bossAway = false;
+    s.parked = false;
   }
 
   appendLog(state, '对局已重置，所有玩家身体部位与基础筹码已恢复（赢余按比例封顶带入）');
@@ -2465,6 +2469,50 @@ export function setBossAway(
   };
 }
 
+// ======================= MULTI-TABLE SEAT PARKING =======================
+
+export function setSeatParked(
+  state: RoomState,
+  playerId: string,
+  parked: boolean
+): EngineResult {
+  const player = findPlayerSeat(state, playerId);
+  if (parked) {
+    if (state.config.turnTimeoutSeconds !== 0) {
+      return { ok: false, error: '仅出牌不限时房间支持留座去别桌' };
+    }
+    if (!player) return { ok: false, error: '请先入座后再留座去别桌' };
+    if (player.dead) return { ok: false, error: '已阵亡，无法留座去别桌' };
+    if (
+      isHandInProgress(state) &&
+      state.currentTurnSeatIndex === player.seatIndex &&
+      !player.folded &&
+      !player.allIn
+    ) {
+      return { ok: false, error: '当前正轮到你出牌，请先行动后再留座去别桌' };
+    }
+    if (!player.parked) {
+      player.parked = true;
+      const now = Date.now();
+      state.updatedAt = now;
+      appendLog(
+        state,
+        `${seatLabel(player.seatIndex)} ${player.name} 留座前往其他房间（轮到其回合将自动提示）`,
+        now
+      );
+    }
+    return { ok: true };
+  }
+
+  if (player && player.parked) {
+    player.parked = false;
+    const now = Date.now();
+    state.updatedAt = now;
+    appendLog(state, `${seatLabel(player.seatIndex)} ${player.name} 已回到本桌继续游戏`, now);
+  }
+  return { ok: true };
+}
+
 // ======================= APPEARANCE =======================
 
 export function updatePlayerAppearance(
@@ -2786,6 +2834,7 @@ export function buildClientView(state: RoomState, viewerPlayerId: string): Clien
       bodyColor: s.bodyColor || getDefaultSeatAppearance(s.seatIndex).bodyColor,
       hatColor: s.hatColor || getDefaultSeatAppearance(s.seatIndex).hatColor,
       bossAway: Boolean(s.bossAway),
+      parked: Boolean(s.parked),
     };
   });
 

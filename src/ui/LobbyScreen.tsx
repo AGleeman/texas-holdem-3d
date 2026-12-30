@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import type { AiCatchLevel } from '../engine/types.js';
+import type { AiCatchLevel, ParkedRoomSummary } from '../engine/types.js';
 import type { PublicRoomSummary } from '../net/wsClient.js';
 
 const AI_CATCH_LABELS: Record<AiCatchLevel, string> = {
@@ -27,6 +27,7 @@ interface LobbyScreenProps {
   initialName: string;
   initialRoomCode: string;
   rooms: PublicRoomSummary[];
+  parkedRooms?: ParkedRoomSummary[];
   error: string | null;
   onChangePlayerId: (id: string) => void;
   onCopyId: (id: string) => void;
@@ -98,6 +99,7 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
   initialName,
   initialRoomCode,
   rooms,
+  parkedRooms = [],
   error,
   onChangePlayerId,
   onCopyId,
@@ -406,13 +408,20 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                 <div className="lobby-empty">暂无公开房间，点上方创建即可邀请好友</div>
               ) : (
                 <div className="room-list">
-                  {rooms.map((r) => (
+                  {rooms.map((r) => {
+                    const parked = parkedRooms.find((p) => p.roomCode === r.roomCode);
+                    return (
                     <div key={r.roomCode} className="room-item">
                       <div>
                         <div className="room-item-title">
                           <strong>{r.roomName || `房间 ${r.roomCode}`}</strong>
                           <code className="room-code-tag">{r.roomCode}</code>
                           {r.persistent && <span className="room-persistent-tag">常驻</span>}
+                          {parked && (
+                            <span className={`room-parked-tag ${parked.isMyTurn ? 'is-urgent' : ''}`}>
+                              {parked.isMyTurn ? '轮到你!' : '已留座'}
+                            </span>
+                          )}
                           {' · '}
                           {r.humanCount > 0 ? `房主 ${r.hostName}` : '当前无人 · 随时可加入'}
                         </div>
@@ -439,15 +448,16 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                           邀请
                         </button>
                         <button
-                          className="btn btn-secondary btn-sm"
+                          className={`btn btn-sm ${parked?.isMyTurn ? 'btn-gold' : 'btn-secondary'}`}
                           disabled={!connected}
                           onClick={() => onJoinRoom(r.roomCode, validName)}
                         >
-                          进入
+                          {parked ? (parked.isMyTurn ? '轮到你！回去' : '回到座位') : '进入'}
                         </button>
                       </div>
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>

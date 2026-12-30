@@ -43,6 +43,7 @@ import {
   resolveCheatSwap,
   serveFreeSpirit,
   setBossAway,
+  setSeatParked,
   sitDown,
   specifyBribeDeal,
   standUp,
@@ -1077,5 +1078,39 @@ describe('pokerEngine lifecycle, dealing-only bribe, objection, and beheading', 
     expect(retRes.effects?.bossReturn?.returnStyle).toBe('squat');
     expect(awaySeat4.bossAway).toBe(false);
     expect(awaySeat4.seatIndex).toBe(awayIdx4);
+  });
+
+  it('supports seat parking in untimed rooms and rejects timed rooms or active-turn parking', () => {
+    // Rejects timed room
+    const timed = createRoomState('TIME', 'p1', 'Host', { turnTimeoutSeconds: 30 });
+    sitDown(timed, 'p1', 0);
+    expect(setSeatParked(timed, 'p1', true).ok).toBe(false);
+
+    // Untimed room allows parking while waiting for another player, rejects on own turn
+    const st = createRoomState('PARK', 'p1', 'Alice', { startingChips: 1000, turnTimeoutSeconds: 0 });
+    joinRoom(st, 'p2', 'Bob');
+    sitDown(st, 'p1', 0);
+    sitDown(st, 'p2', 1);
+    expect(startGame(st, 'p1', () => 0.4, true).ok).toBe(true);
+
+    const activeIdx = st.currentTurnSeatIndex!;
+    const waitingIdx = activeIdx === 0 ? 1 : 0;
+    const activePlayer = st.seats[activeIdx]!;
+    const waitingPlayer = st.seats[waitingIdx]!;
+    const holeBefore = waitingPlayer.holeCards.map((c) => c.id);
+    const chipsBefore = waitingPlayer.chips;
+
+    // Cannot park on own turn
+    expect(setSeatParked(st, activePlayer.playerId, true).ok).toBe(false);
+    // Waiting player can park while preserving exact seat, chips, and hole cards
+    expect(setSeatParked(st, waitingPlayer.playerId, true).ok).toBe(true);
+    expect(waitingPlayer.parked).toBe(true);
+    expect(buildClientView(st, activePlayer.playerId).seats[waitingIdx]!.parked).toBe(true);
+    expect(waitingPlayer.chips).toBe(chipsBefore);
+    expect(waitingPlayer.holeCards.map((c) => c.id)).toEqual(holeBefore);
+
+    // Returning clears parked flag
+    expect(setSeatParked(st, waitingPlayer.playerId, false).ok).toBe(true);
+    expect(waitingPlayer.parked).toBe(false);
   });
 });

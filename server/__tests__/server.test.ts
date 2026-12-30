@@ -1489,4 +1489,177 @@ describe('WebSocket authoritative poker server', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('parks seat in untimed room A while playing in room B, pushes turn alert, and returns cleanly', async () => {
+    srv = createPokerServer({
+      port: 0,
+      host: '127.0.0.1',
+      statsFilePath: null,
+      seedDefaultRoom: false,
+    });
+    const addr = await srv.listen();
+    const port = typeof addr === 'object' && addr ? addr.port : 3001;
+
+    const cThinker = await openClient(port);
+    const cParker = await openClient(port);
+    const cPeerB = await openClient(port);
+
+    try {
+      // 1. Create untimed Room A with cThinker & cParker
+      const id1P = cThinker.waitFor((m) => m.type === 'IDENTITY', 'cThinker ID');
+      cThinker.send({
+        type: 'CREATE_ROOM',
+        name: 'Thinker',
+        playerToken: 'TX-THK001',
+        autoSit: true,
+        preferredSeatIndex: 0,
+        config: { roomName: '不限时慢桌', startingChips: 1000, turnTimeoutSeconds: 0 },
+      });
+      const { roomCode: roomA } = await id1P;
+
+      const id2P = cParker.waitFor((m) => m.type === 'IDENTITY', 'cParker ID');
+      cParker.send({
+        type: 'JOIN_ROOM',
+        roomCode: roomA,
+        name: 'Parker',
+        playerToken: 'TX-PRK002',
+        autoSit: true,
+        preferredSeatIndex: 1,
+      });
+      await id2P;
+
+      // Also create Room B hosted by cPeerB
+      const idBP = cPeerB.waitFor((m) => m.type === 'IDENTITY', 'cPeerB ID');
+      cPeerB.send({
+        type: 'CREATE_ROOM',
+        name: 'PeerB',
+        playerToken: 'TX-PRB003',
+        autoSit: true,
+        preferredSeatIndex: 0,
+        config: { roomName: '快速串桌', startingChips: 1000, turnTimeoutSeconds: 30 },
+      });
+      const { roomCode: roomB } = await idBP;
+
+      await cThinker.waitFor(
+        (m) => m.type === 'ROOM_STATE' && m.view.roomCode === roomA && Boolean(m.view.seats[0] && m.view.seats[1]),
+        'both seated in room A'
+      );
+      cThinker.send({ type: 'START_GAME', force: true });
+      const preA = await cThinker.waitFor(
+        (m) => m.type === 'ROOM_STATE' && m.view.roomCode === roomA && m.view.street === 'PREFLOP',
+        'room A preflop started'
+      );
+
+      // Determine who is acting and who is waiting in Room A
+      const actingIsThinker = preA.view.currentTurnSeatIndex === 0;
+      const actorClient = actingIsThinker ? cThinker : cParker;
+      const waitClient = actingIsThinker ? cParker : cThinker;
+      const waitSeatIdx = actingIsThinker ? 1 : 0;
+      const waitToken = actingIsThinker ? 'TX-PRK002' : 'TX-THK001';
+      const waitName = actingIsThinker ? 'Parker' : 'Thinker';
+
+      // Snapshot waiting player's hole cards before parking
+      const waitViewBefore = await waitClient.waitFor(
+        (m) => m.type === 'ROOM_STATE' && m.view.roomCode === roomA && Boolean(m.view.seats[waitSeatIdx]?.holeCards),
+        'waiter hole cards before park'
+      );
+      const holeBefore = waitViewBefore.view.seats[waitSeatIdx].holeCards.map((c: any) => c.id);
+
+      // 2. Active turn player MUST be rejected when trying to PARK_ROOM
+      const parkErrP = actorClient.waitFor(
+        (m) => m.type === 'ERROR' && m.error.includes('轮到你出牌'),
+        'active turn park rejected'
+      );
+      actorClient.send({ type: 'PARK_ROOM' });
+      await parkErrP;
+
+      // 3. Waiting player parks in Room A -> actor sees parked: true
+      const parkedAckP = waitClient.waitFor(
+        (m) => m.type === 'PARKED_ROOM' && m.roomCode === roomA && m.rooms.length === 1,
+        'waiter parked ack'
+      );
+      const actorSeesParkedP = actorClient.waitFor(
+        (m) => m.type === 'ROOM_STATE' && m.view.roomCode === roomA && m.view.seats[waitSeatIdx]?.parked === true,
+        'actor sees parked seat'
+      );
+      waitClient.send({ type: 'PARK_ROOM' });
+      await Promise.all([parkedAckP, actorSeesParkedP]);
+
+      // 4. Parked player enters Room B to play while waiting
+      const joinBP = waitClient.waitFor(
+        (m) => m.type === 'ROOM_STATE' && m.view.roomCode === roomB && m.view.seats.some((s: any) => s?.isSelf),
+        'parked player joined Room B'
+      );
+      waitClient.send({
+        type: 'JOIN_ROOM',
+        roomCode: roomB,
+        name: waitName,
+        playerToken: waitToken,
+        autoSit: true,
+      });
+      await joinBP;
+
+      // 5. Active player in Room A finally CALLs -> server pushes PARKED_TURN_ALERT to waiter inside Room B!
+      const alertP = waitClient.waitFor(
+        (m) => m.type === 'PARKED_TURN_ALERT' && m.room.roomCode === roomA && m.room.isMyTurn === true,
+        'parked turn alert pushed in Room B'
+      );
+      actorClient.send({ type: 'BET_ACTION', action: 'CALL' });
+      const alertMsg = await alertP;
+      expect(alertMsg.room.seatIndex).toBe(waitSeatIdx);
+      expect(alertMsg.room.toCall).toBe(0);
+
+      // 6. Waiter returns to Room A -> auto-leaves Room B, keeps original seat & hole cards, parked cleared, and CHECKs!
+      const peerSeesLeaveBP = cPeerB.waitFor(
+        (m) => m.type === 'ROOM_STATE' && m.view.roomCode === roomB && m.view.seats.filter(Boolean).length === 1,
+        'Room B vacated on return to Room A'
+      );
+      const returnedAP = waitClient.waitFor(
+        (m) =>
+          m.type === 'ROOM_STATE' &&
+          m.view.roomCode === roomA &&
+          m.view.seats[waitSeatIdx]?.isSelf === true &&
+          m.view.seats[waitSeatIdx]?.parked === false,
+        'returned to Room A original seat'
+      );
+      const clearedParkedP = waitClient.waitFor(
+        (m) => m.type === 'PARKED_ROOMS_UPDATE' && m.rooms.length === 0,
+        'parked list cleared after return'
+      );
+      waitClient.send({
+        type: 'JOIN_ROOM',
+        roomCode: roomA,
+        name: waitName,
+        playerToken: waitToken,
+        autoSit: true,
+      });
+      const [, returnedState] = await Promise.all([peerSeesLeaveBP, returnedAP, clearedParkedP]);
+      expect(returnedState.view.seats[waitSeatIdx].holeCards.map((c: any) => c.id)).toEqual(holeBefore);
+
+      // Play CHECK cleanly -> advances Room A to FLOP!
+      const flopP = actorClient.waitFor(
+        (m) => m.type === 'ROOM_STATE' && m.view.roomCode === roomA && m.view.street === 'FLOP',
+        'Room A advanced to FLOP'
+      );
+      waitClient.send({ type: 'BET_ACTION', action: 'CHECK' });
+      await flopP;
+
+      // 7. Test LEAVE_PARKED_ROOM abandons seat cleanly
+      const actorTurnOnFlop = (await actorClient.waitFor(
+        (m) => m.type === 'ROOM_STATE' && m.view.roomCode === roomA,
+        'flop state'
+      )).view.currentTurnSeatIndex;
+      const parker2 = actorTurnOnFlop === 0 ? cParker : cThinker;
+      const ack2P = parker2.waitFor((m) => m.type === 'PARKED_ROOM' && m.roomCode === roomA, 'park again');
+      parker2.send({ type: 'PARK_ROOM' });
+      await ack2P;
+      const emptyParkedP = parker2.waitFor((m) => m.type === 'PARKED_ROOMS_UPDATE' && m.rooms.length === 0, 'abandoned parked room');
+      parker2.send({ type: 'LEAVE_PARKED_ROOM', roomCode: roomA });
+      await emptyParkedP;
+    } finally {
+      await cThinker.close();
+      await cParker.close();
+      await cPeerB.close();
+    }
+  });
 });

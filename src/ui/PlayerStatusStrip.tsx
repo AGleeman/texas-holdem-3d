@@ -15,6 +15,7 @@ interface PlayerStatusStripProps {
   onOpenScoreboard: () => void;
   onOpenHistory: () => void;
   onOpenRules: () => void;
+  onParkRoom?: () => void;
   onLeaveRoom: () => void;
 }
 
@@ -50,6 +51,7 @@ export const PlayerStatusStrip: React.FC<PlayerStatusStripProps> = ({
   onOpenScoreboard,
   onOpenHistory,
   onOpenRules,
+  onParkRoom,
   onLeaveRoom,
 }) => {
   const [now, setNow] = useState(() => Date.now());
@@ -191,6 +193,25 @@ export const PlayerStatusStrip: React.FC<PlayerStatusStripProps> = ({
         <button className="btn btn-ghost btn-xs" onClick={onOpenRules}>
           规则
         </button>
+        {!isLocal && selfSeat && !selfSeat.dead && view.config.turnTimeoutSeconds === 0 && onParkRoom && (
+          <button
+            className="btn btn-park btn-xs"
+            disabled={
+              selfSeat.isTurn &&
+              view.street !== 'WAITING' &&
+              view.street !== 'SHOWDOWN' &&
+              view.street !== 'GAME_OVER'
+            }
+            title={
+              selfSeat.isTurn
+                ? '正轮到你出牌，请先行动后再留座去别桌'
+                : '保留当前不限时房间座位，先去其他房间游玩；轮到你出牌时会收到提醒'
+            }
+            onClick={onParkRoom}
+          >
+            留座去别桌
+          </button>
+        )}
         <button className="btn btn-danger-outline btn-xs" onClick={onLeaveRoom}>
           退出
         </button>

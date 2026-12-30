@@ -21,6 +21,7 @@ export const RulesModal: React.FC<RulesModalProps> = ({ onClose }) => {
               <li><strong>部分赢余带入与上限：</strong>一局结束后，新赢筹码按 <strong>50%</strong> 折算带入下一局，且不超过该房间的带入上限（默认最多基础初始筹码的 50%，房主／服主可调），防止筹码滚雪球失衡；房间设置还支持调整 <strong>AI 抓出千等级（低／中／高）</strong>。</li>
               <li>鼠标左右拖动、手机滑屏或按 <strong>A / D</strong> 转头观察其他玩家与墙上趣味海报；按 <strong>Tab</strong> 打开计分榜查看水上/水下与各玩家缺失部位。</li>
               <li><strong>自动分配座位与离场奖惩：</strong>进入房间后系统自动分配座位（入座后固定原位，不可换位）；盈利离场可获得<strong>赢家币</strong>用于商店购买互动道具；若输钱或出局离开，会被<strong>装进麻袋、棍子打晕带走</strong>，并在下次入座时获赠一杯免费烈酒！</li>
+              <li><strong>不限时房间留座串桌：</strong>在出牌不限时房间中，等待他人思考时可点击顶部「<strong>留座去别桌</strong>」保留原座位并前往大厅或其他房间游玩；一旦该房间轮到你的回合，游戏内会即时弹出提示并播放提示音，可一键离开当前房间返回原座位出牌。</li>
             </ul>
           </section>
           <section>

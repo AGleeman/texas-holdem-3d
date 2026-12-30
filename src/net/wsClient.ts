@@ -5,12 +5,15 @@ import type {
   ClientRoomView,
   DealerNodEvent,
   ObjectionResultEvent,
+  ParkedRoomSummary,
   PartLossEvent,
   PropThrowEvent,
   SackKidnapEvent,
   TwitchEvent,
   WaiterDeliveryEvent,
 } from '../engine/types.js';
+
+export type { ParkedRoomSummary };
 
 export interface PublicRoomSummary {
   roomCode: string;
@@ -47,6 +50,9 @@ export type ServerMessage =
   | { type: 'SACK_KIDNAP'; event: SackKidnapEvent }
   | { type: 'BOSS_AWAY'; event: BossAwayEvent }
   | { type: 'BOSS_RETURN'; event: BossReturnEvent }
+  | { type: 'PARKED_ROOM'; roomCode: string; rooms: ParkedRoomSummary[] }
+  | { type: 'PARKED_ROOMS_UPDATE'; rooms: ParkedRoomSummary[] }
+  | { type: 'PARKED_TURN_ALERT'; room: ParkedRoomSummary }
   | { type: 'LEFT_ROOM' }
   | { type: 'ERROR'; error: string }
   | { type: 'PONG'; ts: number };
@@ -352,6 +358,7 @@ export class GameWsClient implements GameTransport {
       this.reconnectAttempt = 0;
       this.startHeartbeat();
       this.statusListeners.forEach((cb) => cb(true));
+      this.send({ type: 'IDENTIFY', playerToken: getOrCreatePlayerToken() });
       this.send({ type: 'LIST_ROOMS' });
       if (this.pendingRoomJoin) {
         this.send({
@@ -375,7 +382,7 @@ export class GameWsClient implements GameTransport {
           const playerName = loadSavedName() || this.pendingRoomJoin?.name || '玩家';
           this.pendingRoomJoin = { roomCode: msg.roomCode, name: playerName };
           saveActiveRoom(msg.roomCode, playerName);
-        } else if (msg.type === 'LEFT_ROOM') {
+        } else if (msg.type === 'LEFT_ROOM' || msg.type === 'PARKED_ROOM') {
           this.inRoom = false;
           this.pendingRoomJoin = null;
           clearSavedRoom();
@@ -438,6 +445,10 @@ export class GameWsClient implements GameTransport {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify(payload));
     }
+  }
+
+  public identify(playerToken?: string): void {
+    this.send({ type: 'IDENTIFY', playerToken: playerToken || getOrCreatePlayerToken() });
   }
 
   public clearPendingRoom(): void {

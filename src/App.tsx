@@ -5,6 +5,7 @@ import type {
   Card,
   ClientRoomView,
   ObjectionResultEvent,
+  ParkedRoomSummary,
   PlayerInventory,
   PropItemId,
 } from './engine/types.js';
@@ -42,7 +43,41 @@ import { ShopModal, type ShopStatsPayload } from './ui/ShopModal.js';
 import { TableInteractModal, type InteractModalTab } from './ui/TableInteractModal.js';
 import { DevilExitOverlay, type DevilExitData } from './ui/DevilExitOverlay.js';
 import { BossKeyOverlay } from './ui/BossKeyOverlay.js';
+import { ParkedRoomsBar } from './ui/ParkedRoomsBar.js';
 import { Card2D } from './ui/Card2D.js';
+
+function playTurnAlertChime(): void {
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    const tones = [
+      { freq: 660, start: 0, dur: 0.14 },
+      { freq: 880, start: 0.16, dur: 0.18 },
+    ];
+    for (const t of tones) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(t.freq, now + t.start);
+      gain.gain.setValueAtTime(0.0001, now + t.start);
+      gain.gain.exponentialRampToValueAtTime(0.11, now + t.start + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + t.start + t.dur);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + t.start);
+      osc.stop(now + t.start + t.dur + 0.02);
+    }
+    window.setTimeout(() => {
+      ctx.close().catch(() => {});
+    }, 600);
+  } catch {
+    // ignore autoplay / audio errors
+  }
+}
 
 const BOSS_KEY_MODE_STORAGE = 'holdem_boss_key_mode';
 
@@ -124,6 +159,8 @@ export function App() {
   const [interactInitialTab, setInteractInitialTab] = useState<InteractModalTab>('props');
   const [bossKeyMode, setBossKeyMode] = useState<BossKeyMode>(() => loadSavedBossKeyMode());
   const [bossKeyActive, setBossKeyActive] = useState(false);
+  const bossKeyActiveRef = useRef(false);
+  const [parkedRooms, setParkedRooms] = useState<ParkedRoomSummary[]>([]);
   const [kidnapBanner, setKidnapBanner] = useState<string | null>(null);
   const kidnapTimersRef = useRef<number[]>([]);
   const [showRedeemModal, setShowRedeemModal] = useState(false);
@@ -266,6 +303,33 @@ export function App() {
             ? '没手下蹲蹦'
             : '没手没脚滚';
         showToast(`🐾 #${msg.event.seatIndex + 1} ${msg.event.playerName} ${verb}回了原座位！`);
+      } else if (msg.type === 'PARKED_ROOM') {
+        autoSitAttemptKeyRef.current = null;
+        pendingWalkInRef.current = false;
+        setBossKeyActive(false);
+        setView(null);
+        setIsLocal(false);
+        setShowScoreboard(false);
+        setShowRedeemModal(false);
+        setShowInteractModal(false);
+        setParkedRooms(msg.rooms);
+        activeClientRef.current = wsClientRef.current;
+        wsClientRef.current?.send({ type: 'LIST_ROOMS' });
+        showToast(`已在房间 ${msg.roomCode} 保留座位！去其他房间玩吧，轮到你出牌时会提醒`);
+      } else if (msg.type === 'PARKED_ROOMS_UPDATE') {
+        setParkedRooms(msg.rooms);
+      } else if (msg.type === 'PARKED_TURN_ALERT') {
+        setParkedRooms((prev) => {
+          const idx = prev.findIndex((r) => r.roomCode === msg.room.roomCode);
+          if (idx === -1) return [...prev, msg.room];
+          const copy = prev.slice();
+          copy[idx] = msg.room;
+          return copy;
+        });
+        if (!bossKeyActiveRef.current) {
+          playTurnAlertChime();
+          showToast(`🔔 房间「${msg.room.roomName} #${msg.room.roomCode}」轮到你出牌了！`);
+        }
       } else if (msg.type === 'OBJECTION_EVENT') {
         if (msg.event.beheaded) {
           sceneRef.current?.triggerPopOff(msg.event.accuserSeat, 'head');
@@ -323,6 +387,14 @@ export function App() {
   useEffect(() => {
     isLocalRef.current = isLocal;
   }, [isLocal]);
+
+  useEffect(() => {
+    bossKeyActiveRef.current = bossKeyActive;
+    if (bossKeyActive) return;
+    const currentCode = view && !isLocal ? view.roomCode : null;
+    const hasUrgent = parkedRooms.some((r) => r.isMyTurn && r.roomCode !== currentCode);
+    document.title = hasUrgent ? '【轮到你出牌！】德州扑克' : '德州扑克';
+  }, [bossKeyActive, parkedRooms, view, isLocal]);
 
   useEffect(() => {
     if (view && !isLocal) {
@@ -523,6 +595,7 @@ export function App() {
         return;
       }
       setPlayerId(next);
+      wsClientRef.current?.identify(next);
       try {
         const res = await fetch(`/api/stats/${encodeURIComponent(next)}`);
         if (res.ok) {
@@ -724,6 +797,37 @@ export function App() {
     [selfSeat?.drunkEffect, drunkNow]
   );
 
+  const handleParkCurrentRoom = useCallback(() => {
+    if (!view || isLocal) return;
+    wsClientRef.current?.send({ type: 'PARK_ROOM' });
+  }, [view, isLocal]);
+
+  const handleReturnToParkedRoom = useCallback(
+    (roomCode: string, parkCurrent: boolean) => {
+      if (isLocal) {
+        localClientRef.current?.clearPendingRoom();
+        setIsLocal(false);
+        activeClientRef.current = wsClientRef.current;
+      }
+      pendingWalkInRef.current = true;
+      autoSitAttemptKeyRef.current = null;
+      const name = savedName || loadSavedName() || '火柴人玩家';
+      wsClientRef.current?.send({
+        type: 'JOIN_ROOM',
+        roomCode,
+        name,
+        playerToken: getOrCreatePlayerToken(),
+        autoSit: true,
+        parkCurrent: Boolean(parkCurrent && !isLocal),
+      });
+    },
+    [isLocal, savedName]
+  );
+
+  const handleAbandonParkedRoom = useCallback((roomCode: string) => {
+    wsClientRef.current?.send({ type: 'LEAVE_PARKED_ROOM', roomCode });
+  }, []);
+
   const handleRequestLeaveRoom = () => {
     const leavingSeat = selfSeat;
     const actuallyPlayed = Boolean(
@@ -766,6 +870,20 @@ export function App() {
     }
   }, []);
 
+  const currentRoomCanPark = Boolean(
+    view &&
+      !isLocal &&
+      selfSeat &&
+      !selfSeat.dead &&
+      view.config.turnTimeoutSeconds === 0 &&
+      !(
+        selfSeat.isTurn &&
+        view.street !== 'WAITING' &&
+        view.street !== 'SHOWDOWN' &&
+        view.street !== 'GAME_OVER'
+      )
+  );
+
   return (
     <div className="app-root">
       {!view ? (
@@ -777,6 +895,7 @@ export function App() {
           initialName={savedName}
           initialRoomCode={initialRoomFromUrl}
           rooms={rooms}
+          parkedRooms={parkedRooms}
           error={lobbyError}
           onChangePlayerId={handleChangePlayerId}
           onCopyId={handleCopyId}
@@ -865,6 +984,8 @@ export function App() {
                         <div className="fallback-seat-meta">
                           {s.bossAway
                             ? '👔 老板暂离'
+                            : s.parked
+                            ? '💺 留座串桌'
                             : s.lastActionLabel || (s.dead ? '阵亡' : s.ready ? '已准备' : '等待')}
                           {missing > 0 && ` · 缺 ${missing}`}
                           {!s.isBot && !s.connected && ' · 离线'}
@@ -990,6 +1111,7 @@ export function App() {
               setShowHistory(true);
             }}
             onOpenRules={() => setShowRules(true)}
+            onParkRoom={handleParkCurrentRoom}
             onLeaveRoom={handleRequestLeaveRoom}
           />
 
@@ -1313,6 +1435,17 @@ export function App() {
           mode={bossKeyMode}
           onChangeMode={handleChangeBossKeyMode}
           onExit={() => handleToggleBossKey(false)}
+        />
+      )}
+
+      {!bossKeyActive && parkedRooms.length > 0 && (
+        <ParkedRoomsBar
+          parkedRooms={parkedRooms}
+          currentRoomCode={view ? (isLocal ? 'LOCAL' : view.roomCode) : null}
+          currentRoomCanPark={currentRoomCanPark}
+          isLocal={isLocal}
+          onReturnToRoom={handleReturnToParkedRoom}
+          onAbandonParked={handleAbandonParkedRoom}
         />
       )}
 
