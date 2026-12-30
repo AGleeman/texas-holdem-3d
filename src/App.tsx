@@ -177,7 +177,6 @@ export function App() {
   const pendingWalkInRef = useRef(false);
   const hasViewRef = useRef(false);
   const hasSelfSeatRef = useRef(false);
-  const selfSeatIndexRef = useRef<number | null>(null);
   const prevHostRef = useRef<{ roomCode: string; hostPlayerId: string } | null>(null);
   const wasDisconnectedInRoomRef = useRef(false);
   const isLocalRef = useRef(false);
@@ -258,11 +257,6 @@ export function App() {
           msg.twitch.amplitude,
           msg.twitch.frequency
         );
-        if (msg.twitch.manual && msg.twitch.seatIndex === selfSeatIndexRef.current) {
-          showToast(
-            `👋 已主动${msg.twitch.variant === 'slow' ? '慢速' : '快速'}晃手（钓鱼假动作）`
-          );
-        }
       } else if (msg.type === 'DEALER_NOD') {
         sceneRef.current?.triggerDealerNod();
       } else if (msg.type === 'PART_LOSS') {
@@ -425,9 +419,7 @@ export function App() {
 
   useEffect(() => {
     hasViewRef.current = Boolean(view);
-    const selfFound = view?.seats.find((s) => s?.isSelf) ?? null;
-    hasSelfSeatRef.current = Boolean(selfFound);
-    selfSeatIndexRef.current = selfFound ? selfFound.seatIndex : null;
+    hasSelfSeatRef.current = Boolean(view?.seats.some((s) => s?.isSelf));
     if (!view) {
       prevHostRef.current = null;
       return;
@@ -526,24 +518,11 @@ export function App() {
       if (e.key === 'Tab') {
         e.preventDefault();
         setShowScoreboard((v) => !v);
-        return;
-      }
-      if (
-        (e.key === 'f' || e.key === 'F') &&
-        !bossKeyActive &&
-        !showSwapModal &&
-        !showBribeModal &&
-        !showObjectionModal &&
-        view.config.allowCheating &&
-        view.street !== 'WAITING' &&
-        view.street !== 'GAME_OVER'
-      ) {
-        activeClientRef.current?.send({ type: 'FAUX_TWITCH' });
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [view, bossKeyActive, showSwapModal, showBribeModal, showObjectionModal, handleToggleBossKey]);
+  }, [view, bossKeyActive, handleToggleBossKey]);
 
   useEffect(() => {
     if (!view || !sceneContainerRef.current) {
@@ -1205,7 +1184,6 @@ export function App() {
             }
             onOpenSwapQte={() => setShowSwapModal(true)}
             onOpenBribeQte={() => setShowBribeModal(true)}
-            onManualFidget={() => activeClientRef.current?.send({ type: 'FAUX_TWITCH' })}
             onOpenObjection={() => setShowObjectionModal(true)}
             onOpenInteract={() => {
               setInteractInitialTab('props');

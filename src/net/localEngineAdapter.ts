@@ -35,7 +35,6 @@ import {
   startGame,
   startNextHand,
   toggleReady,
-  triggerManualFidget,
   updateConfig,
   updatePlayerAppearance,
   useTableProp,
@@ -164,7 +163,6 @@ export class LocalGameClient implements GameTransport {
   private emitEffects(effects?: EngineSideEffects): void {
     if (!effects) return;
     if (effects.twitch) this.emit({ type: 'TWITCH', twitch: effects.twitch });
-    if (effects.idleTwitch) this.emit({ type: 'IDLE_TWITCH', twitch: effects.idleTwitch });
     if (effects.objection) this.emit({ type: 'OBJECTION_EVENT', event: effects.objection });
     if (effects.dealerNod) this.emit({ type: 'DEALER_NOD', nod: effects.dealerNod });
     if (effects.partLoss) this.emit({ type: 'PART_LOSS', partLoss: effects.partLoss });
@@ -599,9 +597,6 @@ export class LocalGameClient implements GameTransport {
         break;
       case 'BOSS_KEY':
         res = setBossAway(st, pid, Boolean(payload.away));
-        break;
-      case 'FAUX_TWITCH':
-        res = triggerManualFidget(st, pid, payload.variant as 'slow' | 'fast' | undefined);
         break;
       default:
         this.emit({ type: 'ERROR', error: `未知本地指令: ${type}` });

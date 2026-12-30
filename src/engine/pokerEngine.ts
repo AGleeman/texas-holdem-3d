@@ -11,14 +11,12 @@ import {
   getBossReturnStyle,
   getCheatTwitchProfile,
   getHoldPose,
-  getIdleTwitchProfile,
   getNextBodyPart,
   getNextRedeemPart,
   getQteDifficulty,
   getRedeemableParts,
   getVisionState,
   loseNextBodyPart,
-  type IdleTwitchVariant,
 } from './bodyParts.js';
 import {
   createDeck,
@@ -47,7 +45,6 @@ import type {
   ClientRoomView,
   ClientSeatView,
   EngineResult,
-  IdleTwitchEvent,
   LobbyMember,
   ObjectionResultEvent,
   PotSlice,
@@ -475,7 +472,6 @@ export function sitDown(
     hatColor: appearance.hatColor,
     bossAway: false,
     parked: false,
-    lastFidgetAt: 0,
   };
   state.seats[seatIndex] = player;
   member.seatIndex = seatIndex;
@@ -638,7 +634,6 @@ export function addBotAsAdmin(state: RoomState, preferredSeat?: number): EngineR
     hatColor: botAppearance.hatColor,
     bossAway: false,
     parked: false,
-    lastFidgetAt: 0,
   };
   appendLog(state, `机器人 ${botName} 加入 ${seatLabel(seatIndex)} 号位`);
   return { ok: true };
@@ -773,7 +768,6 @@ export function resetRoomToWaiting(state: RoomState, logText?: string): void {
     s.unpunishedCheatCount = 0;
     s.cheatedThisStreet = false;
     s.falseObjectedThisHand = false;
-    s.lastFidgetAt = 0;
     s.peekInfo = null;
     s.bribeOffer = null;
     s.bribeSpecifyPending = false;
@@ -788,7 +782,6 @@ export function resetRoomToWaiting(state: RoomState, logText?: string): void {
     s.drunkEffect = null;
     s.bossAway = false;
     s.parked = false;
-    s.lastFidgetAt = 0;
   }
 
   state.updatedAt = Date.now();
@@ -994,7 +987,6 @@ function beginNewHand(state: RoomState, rng: () => number): EngineResult {
     s.unpunishedCheatCount = 0;
     s.cheatedThisStreet = false;
     s.falseObjectedThisHand = false;
-    s.lastFidgetAt = 0;
     s.peekInfo = null;
     s.bribeOffer = null;
     s.bribeSpecifyPending = false;
@@ -1658,47 +1650,6 @@ function resolveShowdown(state: RoomState): void {
   finalizeHandSettlement(state);
 }
 
-// ======================= MANUAL FIDGET (BLUFF) =======================
-
-const MANUAL_FIDGET_COOLDOWN_MS = 1200;
-
-export function triggerManualFidget(
-  state: RoomState,
-  playerId: string,
-  variant?: IdleTwitchVariant,
-  rng: () => number = Math.random
-): EngineResult<IdleTwitchEvent> {
-  if (!state.config.allowCheating) return { ok: false, error: '本房间已禁用作弊与假动作' };
-  if (state.street === 'WAITING' || state.street === 'GAME_OVER') {
-    return { ok: false, error: '当前不在对局中' };
-  }
-  const player = findPlayerSeat(state, playerId);
-  if (!player) return { ok: false, error: '未入座' };
-  if (player.dead || player.bossAway) return { ok: false, error: '当前无法做动作' };
-  if (player.folded || player.holeCards.length === 0) {
-    return { ok: false, error: '未持牌时无法晃手' };
-  }
-  const now = Date.now();
-  if (now - player.lastFidgetAt < MANUAL_FIDGET_COOLDOWN_MS) {
-    return { ok: false, error: '手刚动过，稍等 1 秒再晃' };
-  }
-  player.lastFidgetAt = now;
-  const picked: IdleTwitchVariant =
-    variant === 'slow' || variant === 'fast' ? variant : rng() < 0.5 ? 'slow' : 'fast';
-  const prof = getIdleTwitchProfile(player.bodyParts, picked);
-  const event: IdleTwitchEvent = {
-    seatIndex: player.seatIndex,
-    variant: picked,
-    durationMs: prof.durationMs,
-    amplitude: prof.amplitude,
-    frequency: prof.frequency,
-    missingCount: prof.missingCount,
-    manual: true,
-    timestamp: now,
-  };
-  return { ok: true, data: event, effects: { idleTwitch: event } };
-}
-
 // ======================= CHEATING: SWAP =======================
 
 export function startCheatSwap(
@@ -2229,7 +2180,6 @@ export function resetGame(state: RoomState, requesterId: string): EngineResult {
     s.unpunishedCheatCount = 0;
     s.cheatedThisStreet = false;
     s.falseObjectedThisHand = false;
-    s.lastFidgetAt = 0;
     s.peekInfo = null;
     s.bribeOffer = null;
     s.bribeSpecifyPending = false;
@@ -2244,7 +2194,6 @@ export function resetGame(state: RoomState, requesterId: string): EngineResult {
     s.drunkEffect = null;
     s.bossAway = false;
     s.parked = false;
-    s.lastFidgetAt = 0;
   }
 
   appendLog(state, '对局已重置，所有玩家身体部位与基础筹码已恢复（赢余按比例封顶带入）');

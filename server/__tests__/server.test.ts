@@ -1663,7 +1663,7 @@ describe('WebSocket authoritative poker server', () => {
     }
   });
 
-  it('broadcasts synchronized auto IDLE_TWITCH and manual FAUX_TWITCH bluffs without triggering cheat catches', async () => {
+  it('broadcasts synchronized automatic background IDLE_TWITCH for players without triggering cheat catches', async () => {
     srv = createPokerServer({
       port: 0,
       host: '127.0.0.1',
@@ -1682,7 +1682,7 @@ describe('WebSocket authoritative poker server', () => {
       const id1P = c1.waitFor((m) => m.type === 'IDENTITY', 'c1 ID');
       c1.send({
         type: 'CREATE_ROOM',
-        name: 'Bluffer',
+        name: 'PlayerA',
         playerToken: 'TX-BLF001',
         autoSit: true,
         preferredSeatIndex: 0,
@@ -1705,20 +1705,16 @@ describe('WebSocket authoritative poker server', () => {
         'both seated'
       );
 
-      // Listen for server-synchronized auto IDLE_TWITCH on both clients
-      const auto1P = c1.waitFor((m) => m.type === 'IDLE_TWITCH' && m.twitch.manual === false, 'c1 auto idle twitch');
-      const auto2P = c2.waitFor((m) => m.type === 'IDLE_TWITCH' && m.twitch.manual === false, 'c2 auto idle twitch');
+      // Server automatically broadcasts synchronized background IDLE_TWITCH to all clients
+      const auto1P = c1.waitFor((m) => m.type === 'IDLE_TWITCH', 'c1 auto idle twitch');
+      const auto2P = c2.waitFor((m) => m.type === 'IDLE_TWITCH', 'c2 auto idle twitch');
       c1.send({ type: 'START_GAME', force: true });
-      await Promise.all([auto1P, auto2P]);
+      const [t1, t2] = await Promise.all([auto1P, auto2P]);
+      expect(t1.twitch.seatIndex).toBe(t2.twitch.seatIndex);
+      expect(['slow', 'fast']).toContain(t1.twitch.variant);
 
-      // Manual FAUX_TWITCH broadcasts to both clients and MUST NOT count as cheating
-      const man1P = c1.waitFor((m) => m.type === 'IDLE_TWITCH' && m.twitch.manual === true && m.twitch.seatIndex === 0, 'c1 manual fidget');
-      const man2P = c2.waitFor((m) => m.type === 'IDLE_TWITCH' && m.twitch.manual === true && m.twitch.seatIndex === 0, 'c2 manual fidget');
-      c1.send({ type: 'FAUX_TWITCH', variant: 'fast' });
-      const [, man2] = await Promise.all([man1P, man2P]);
-      expect(man2.twitch.variant).toBe('fast');
-
-      const objP = c2.waitFor((m) => m.type === 'OBJECTION_EVENT' && m.event.accuserSeat === 1, 'false accusation on bluff');
+      // Accusing a player who only twitched naturally MUST fail (false accusation)
+      const objP = c2.waitFor((m) => m.type === 'OBJECTION_EVENT' && m.event.accuserSeat === 1, 'false accusation on background twitch');
       c2.send({ type: 'CALL_OBJECTION', targetSeatIndex: 0 });
       const objMsg = await objP;
       expect(objMsg.event.caught).toBe(false);

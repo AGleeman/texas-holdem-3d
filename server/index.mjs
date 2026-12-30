@@ -48,7 +48,6 @@ import {
   startGame,
   startNextHand,
   toggleReady,
-  triggerManualFidget,
   updateConfig,
   updatePlayerAppearance,
   useTableProp,
@@ -494,9 +493,6 @@ export function createPokerServer(options = {}) {
     if (effects.twitch) {
       broadcastEvent(roomCode, { type: 'TWITCH', twitch: effects.twitch });
     }
-    if (effects.idleTwitch) {
-      broadcastEvent(roomCode, { type: 'IDLE_TWITCH', twitch: effects.idleTwitch });
-    }
     if (effects.objection) {
       broadcastEvent(roomCode, { type: 'OBJECTION_EVENT', event: effects.objection });
     }
@@ -584,7 +580,6 @@ export function createPokerServer(options = {}) {
           amplitude: prof.amplitude,
           frequency: prof.frequency,
           missingCount: prof.missingCount,
-          manual: false,
           timestamp: Date.now(),
         },
       });
@@ -1513,9 +1508,6 @@ export function createPokerServer(options = {}) {
         break;
       case 'BOSS_KEY':
         res = setBossAway(state, pid, Boolean(msg.away));
-        break;
-      case 'FAUX_TWITCH':
-        res = triggerManualFidget(state, pid, msg.variant);
         break;
       default:
         sendError(ws, `未知消息类型: ${type}`);

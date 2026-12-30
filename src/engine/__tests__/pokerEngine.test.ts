@@ -52,7 +52,6 @@ import {
   startGame,
   startNextHand,
   toggleReady,
-  triggerManualFidget,
   updateConfig,
   updatePlayerAppearance,
   useTableProp,
@@ -1259,27 +1258,5 @@ describe('pokerEngine lifecycle, dealing-only bribe, objection, and beheading', 
     const staleObj = callObjection(st2, 'p2', 0);
     expect(staleObj.ok).toBe(true);
     expect(staleObj.data?.caught).toBe(false);
-  });
-
-  it('allows manual fake fidget bluff without flagging cheating and enforces cooldown', () => {
-    const st = createRoomState('FIDG', 'p1', 'Bluffer', { startingChips: 1000 });
-    joinRoom(st, 'p2', 'Watcher');
-    sitDown(st, 'p1', 0);
-    sitDown(st, 'p2', 1);
-    expect(startGame(st, 'p1', () => 0.3, true).ok).toBe(true);
-
-    const f1 = triggerManualFidget(st, 'p1', 'slow');
-    expect(f1.ok).toBe(true);
-    expect(f1.effects?.idleTwitch?.manual).toBe(true);
-    expect(f1.effects?.idleTwitch?.variant).toBe('slow');
-    expect(st.seats[0]!.unpunishedCheatCount).toBe(0);
-
-    // Rate-limited immediately afterwards
-    expect(triggerManualFidget(st, 'p1', 'fast').ok).toBe(false);
-
-    // Accusing a bluffer who only used manual fidget MUST fail (false accusation)
-    const obj = callObjection(st, 'p2', 0);
-    expect(obj.ok).toBe(true);
-    expect(obj.data?.caught).toBe(false);
   });
 });
