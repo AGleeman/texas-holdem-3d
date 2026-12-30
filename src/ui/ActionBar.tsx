@@ -19,6 +19,7 @@ interface ActionBarProps {
   onBetAction: (action: BetActionType, raiseTo?: number) => void;
   onOpenSwapQte: () => void;
   onOpenBribeQte: () => void;
+  onManualFidget?: () => void;
   onOpenObjection: () => void;
   onOpenInteract: () => void;
   onOpenAppearance: () => void;
@@ -42,6 +43,7 @@ export const ActionBar: React.FC<ActionBarProps> = ({
   onBetAction,
   onOpenSwapQte,
   onOpenBribeQte,
+  onManualFidget,
   onOpenObjection,
   onOpenInteract,
   onOpenAppearance,
@@ -168,7 +170,7 @@ export const ActionBar: React.FC<ActionBarProps> = ({
   const canObject = Boolean(
     selfSeat &&
       !isDead &&
-      isHandActive &&
+      (isHandActive || isShowdown) &&
       alivePlayers.length >= 2
   );
 
@@ -492,6 +494,11 @@ export const ActionBar: React.FC<ActionBarProps> = ({
                 )}
               </>
             )}
+            {canObject && (
+              <button className="btn btn-danger" onClick={onOpenObjection}>
+                异议！指认出千
+              </button>
+            )}
             {autoDealSec !== null ? (
               <span className="autodeal-pill">
                 荷官 {autoDealSec} 秒后自动发下一手…
@@ -623,6 +630,15 @@ export const ActionBar: React.FC<ActionBarProps> = ({
                   >
                     {hasSpecifyPending ? '指定发牌' : '贿赂荷官'}
                   </button>
+                  {onManualFidget && selfSeat.holeCards?.length === 2 && (
+                    <button
+                      className="btn btn-fidget btn-sm"
+                      title="快捷键 F：主动慢/快晃手（非出千），可迷惑对手诱发误报"
+                      onClick={onManualFidget}
+                    >
+                      主动晃手
+                    </button>
+                  )}
                 </>
               )}
               {selfSeat && !isDead && (

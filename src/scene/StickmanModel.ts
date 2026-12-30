@@ -846,17 +846,24 @@ export class StickmanRig {
         this.twitchRemaining = Math.max(0, this.twitchRemaining - dt);
         const progress = 1 - this.twitchRemaining / this.twitchDuration;
         const env = Math.sin(progress * Math.PI);
-        const sway = Math.sin(progress * this.twitchFreq) * this.twitchAmp * env;
+        const visualBoost = this.twitchSource === 'idle' ? 2.35 : 1.0;
+        const sway = Math.sin(progress * this.twitchFreq) * this.twitchAmp * env * visualBoost;
 
         if (this.currentPose === 'right_hand') {
           this.rightArmPivot.rotation.z = sway * 2.2;
           this.rightArmPivot.rotation.x = sway * 1.4;
           this.heldCardsGroup.position.x += sway * 0.45;
+          if (this.twitchSource === 'idle') {
+            this.heldCardsGroup.position.y += Math.abs(sway) * 0.3;
+          }
           this.heldCardsGroup.rotation.z += sway * 1.2;
         } else if (this.currentPose === 'left_hand') {
           this.leftArmPivot.rotation.z = -sway * 2.2;
           this.leftArmPivot.rotation.x = sway * 1.4;
           this.heldCardsGroup.position.x -= sway * 0.45;
+          if (this.twitchSource === 'idle') {
+            this.heldCardsGroup.position.y += Math.abs(sway) * 0.3;
+          }
           this.heldCardsGroup.rotation.z -= sway * 1.2;
         } else if (this.currentPose === 'right_foot') {
           this.rightLegPivot.rotation.z = sway * 5.2;
@@ -873,19 +880,19 @@ export class StickmanRig {
           this.noseMesh.position.x += sway * 4.2;
           this.noseMesh.position.y += Math.abs(sway) * 2.2;
           this.noseMesh.rotation.z = sway * 18;
-          const nosePulse = 1 + Math.abs(sway) * 28;
+          const nosePulse = Math.min(1.8, 1 + Math.abs(sway) * 28);
           this.noseMesh.scale.set(nosePulse, nosePulse, nosePulse);
         } else if (this.hasRightEye) {
           // right eye twitches alone; left eye stays still
           this.rightEyeMesh.position.x -= sway * 3.8;
           this.rightEyeMesh.position.y += sway * 2.2;
-          const squint = Math.max(0.18, 1 - Math.abs(sway) * 115);
+          const squint = Math.max(0.15, 1 - Math.abs(sway) * 115);
           this.rightEyeMesh.scale.y = squint;
         } else if (this.hasLeftEye) {
           // left eye twitches alone; right eye patch stays still
           this.leftEyeMesh.position.x += sway * 3.8;
           this.leftEyeMesh.position.y += sway * 2.2;
-          const squint = Math.max(0.18, 1 - Math.abs(sway) * 115);
+          const squint = Math.max(0.15, 1 - Math.abs(sway) * 115);
           this.leftEyeMesh.scale.y = squint;
         } else {
           // totally blind fallback: only left eye patch twitches subtly

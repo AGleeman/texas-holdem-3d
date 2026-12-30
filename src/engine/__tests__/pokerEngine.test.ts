@@ -52,6 +52,7 @@ import {
   startGame,
   startNextHand,
   toggleReady,
+  triggerManualFidget,
   updateConfig,
   updatePlayerAppearance,
   useTableProp,
@@ -1212,36 +1213,73 @@ describe('pokerEngine lifecycle, dealing-only bribe, objection, and beheading', 
     expect(buildClientView(st, 'p1').selfPrivate?.bribeRefundNotice?.amount).toBe(80);
   });
 
-  it('expires unaccused cheats when the current betting round ends and blocks showdown accusations', () => {
+  it('allows cheat accusations throughout the entire hand including showdown, then clears them on next hand', () => {
     const st = createRoomState('EXPR', 'p1', 'Cheater', { startingChips: 1000 });
     joinRoom(st, 'p2', 'Accuser');
     sitDown(st, 'p1', 0);
     sitDown(st, 'p2', 1);
     expect(startGame(st, 'p1', () => 0.3, true).ok).toBe(true);
 
-    // P1 cheats in PREFLOP
+    // P1 cheats in Hand #1 PREFLOP -> stays accusable on FLOP and in SHOWDOWN
     const swap = startCheatSwap(st, 'p1', 0, () => 0.3);
     expect(swap.ok).toBe(true);
     expect(resolveCheatSwap(st, 'p1', swap.data!.session.sessionId, true, 0, () => 0.3).ok).toBe(true);
     expect(st.seats[0]!.unpunishedCheatCount).toBe(1);
 
-    // Advance PREFLOP -> FLOP without accusing
     expect(handleBetAction(st, st.seats[st.currentTurnSeatIndex!]!.playerId, 'CALL').ok).toBe(true);
     expect(handleBetAction(st, st.seats[st.currentTurnSeatIndex!]!.playerId, 'CHECK').ok).toBe(true);
     expect(st.street).toBe('FLOP');
+    expect(st.seats[0]!.unpunishedCheatCount).toBe(1);
 
-    // Cheat expired! Calling objection on P1 now MUST be rejected as false accusation
-    expect(st.seats[0]!.unpunishedCheatCount).toBe(0);
-    const objFlop = callObjection(st, 'p2', 0);
-    expect(objFlop.ok).toBe(true);
-    expect(objFlop.data?.caught).toBe(false);
-
-    // Advance to SHOWDOWN -> callObjection MUST fail completely
     while (st.street !== 'SHOWDOWN' && st.street !== 'GAME_OVER') {
       const pid = st.seats[st.currentTurnSeatIndex!]!.playerId;
       handleBetAction(st, pid, 'CHECK');
     }
     expect(st.street).toBe('SHOWDOWN');
-    expect(callObjection(st, 'p2', 0).ok).toBe(false);
+    expect(st.seats[0]!.unpunishedCheatCount).toBe(1);
+    const catchRes = callObjection(st, 'p2', 0);
+    expect(catchRes.ok).toBe(true);
+    expect(catchRes.data?.caught).toBe(true);
+
+    // Fresh room: P1 cheats in Hand #1, Hand #1 finishes unaccused -> cleared once Hand #2 starts!
+    const st2 = createRoomState('EXP2', 'p1', 'Cheater', { startingChips: 1000 });
+    joinRoom(st2, 'p2', 'Accuser');
+    sitDown(st2, 'p1', 0);
+    sitDown(st2, 'p2', 1);
+    expect(startGame(st2, 'p1', () => 0.35, true).ok).toBe(true);
+    const s2 = startCheatSwap(st2, 'p1', 0, () => 0.35);
+    expect(resolveCheatSwap(st2, 'p1', s2.data!.session.sessionId, true, 0, () => 0.35).ok).toBe(true);
+    while (st2.street !== 'SHOWDOWN' && st2.street !== 'GAME_OVER') {
+      const pid = st2.seats[st2.currentTurnSeatIndex!]!.playerId;
+      handleBetAction(st2, pid, 'CALL');
+    }
+    expect(startNextHand(st2, 'p1', () => 0.4).ok).toBe(true);
+    expect(st2.handNumber).toBe(2);
+    expect(st2.seats[0]!.unpunishedCheatCount).toBe(0);
+    const staleObj = callObjection(st2, 'p2', 0);
+    expect(staleObj.ok).toBe(true);
+    expect(staleObj.data?.caught).toBe(false);
+  });
+
+  it('allows manual fake fidget bluff without flagging cheating and enforces cooldown', () => {
+    const st = createRoomState('FIDG', 'p1', 'Bluffer', { startingChips: 1000 });
+    joinRoom(st, 'p2', 'Watcher');
+    sitDown(st, 'p1', 0);
+    sitDown(st, 'p2', 1);
+    expect(startGame(st, 'p1', () => 0.3, true).ok).toBe(true);
+
+    const f1 = triggerManualFidget(st, 'p1', 'slow');
+    expect(f1.ok).toBe(true);
+    expect(f1.effects?.idleTwitch?.manual).toBe(true);
+    expect(f1.effects?.idleTwitch?.variant).toBe('slow');
+    expect(st.seats[0]!.unpunishedCheatCount).toBe(0);
+
+    // Rate-limited immediately afterwards
+    expect(triggerManualFidget(st, 'p1', 'fast').ok).toBe(false);
+
+    // Accusing a bluffer who only used manual fidget MUST fail (false accusation)
+    const obj = callObjection(st, 'p2', 0);
+    expect(obj.ok).toBe(true);
+    expect(obj.data?.caught).toBe(false);
   });
 });

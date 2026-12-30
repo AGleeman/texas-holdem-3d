@@ -1789,10 +1789,25 @@ export class PokerTableScene {
     }
   }
 
+  private lastServerIdleTwitchAt = 0;
+
   public triggerTwitch(seatIndex: number, durationMs = 420, amplitude = 0.016, frequency = 9.5): void {
     const node = this.seatNodes[seatIndex];
     if (!node) return;
     node.stickman.triggerMicroTwitch(durationMs, amplitude, frequency, 'cheat');
+  }
+
+  public triggerIdleTwitch(
+    seatIndex: number,
+    durationMs = 800,
+    amplitude = 0.028,
+    frequency = 6.2
+  ): void {
+    this.lastServerIdleTwitchAt = Date.now();
+    const node = this.seatNodes[seatIndex];
+    if (!node || !node.stickman.root.visible) return;
+    node.stickman.triggerMicroTwitch(durationMs, amplitude, frequency, 'idle');
+    node.idleTwitchCooldown = 3.2 + Math.random() * 2.8;
   }
 
   public triggerPopOff(seatIndex: number, partKey: BodyPartKey | 'head'): void {
@@ -2501,15 +2516,16 @@ export class PokerTableScene {
     for (const node of this.seatNodes) {
       if (node.stickman.root.visible) {
         const seat = this.currentView?.seats[node.index] ?? null;
-        if (isHandActive && seat && !seat.isSelf && !seat.dead && !seat.folded && seat.holeCardCount > 0) {
+        const serverSyncedRecently = Date.now() - this.lastServerIdleTwitchAt <= 5000;
+        if (!serverSyncedRecently && isHandActive && seat && !seat.isSelf && !seat.dead && !seat.folded && seat.holeCardCount > 0) {
           node.idleTwitchCooldown -= dt;
           if (node.idleTwitchCooldown <= 0) {
             const variant = Math.random() < 0.5 ? 'slow' : 'fast';
             const prof = getIdleTwitchProfile(seat.bodyParts, variant);
             node.stickman.triggerMicroTwitch(prof.durationMs, prof.amplitude, prof.frequency, 'idle');
-            node.idleTwitchCooldown = 1.6 + Math.random() * 3.0;
+            node.idleTwitchCooldown = 1.6 + Math.random() * 2.4;
           }
-        } else {
+        } else if (!serverSyncedRecently) {
           if (node.idleTwitchCooldown > 2.2) {
             node.idleTwitchCooldown = 0.5 + Math.random() * 1.6;
           }

@@ -258,6 +258,7 @@ export interface SeatPlayer {
   hatColor: string;
   bossAway: boolean;
   parked: boolean;
+  lastFidgetAt: number;
 }
 
 export interface LobbyMember {
@@ -310,6 +311,17 @@ export interface TwitchEvent {
   amplitude: number;
   frequency: number;
   missingCount: number;
+  timestamp: number;
+}
+
+export interface IdleTwitchEvent {
+  seatIndex: number;
+  variant: 'slow' | 'fast';
+  durationMs: number;
+  amplitude: number;
+  frequency: number;
+  missingCount: number;
+  manual: boolean;
   timestamp: number;
 }
 
@@ -469,6 +481,7 @@ export interface PartLossEvent {
 
 export interface EngineSideEffects {
   twitch?: TwitchEvent;
+  idleTwitch?: IdleTwitchEvent;
   objection?: ObjectionResultEvent;
   dealerNod?: DealerNodEvent;
   partLoss?: PartLossEvent;

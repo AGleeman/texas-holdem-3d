@@ -31,7 +31,7 @@ export const RulesModal: React.FC<RulesModalProps> = ({ onClose }) => {
               <li><strong>贿赂荷官：</strong>专注操控发牌——<strong>指定下张公共牌</strong> / <strong>荷官暗发好牌</strong> / <strong>偷窥暗牌</strong>，<strong>不限回合次数随时可贿赂</strong>（每次同样触发细微破绽）。若本轮有多人同时贿赂荷官，荷官只帮<strong>出价最高者</strong>，并在下一轮开始前把其他人的筹码<strong>悄悄退回</strong>。</li>
               <li><strong>QTE 操作：</strong>电脑端按<strong>空格键</strong>，手机端<strong>直接轻触 QTE 区域或底部按钮</strong>即可触发。</li>
               <li><strong>部位挂钩干扰（卡牌始终清晰）：</strong>缺右手微抖、缺双手抖动+轻度晃动、缺一只脚重度抖动+中度晃动、缺双脚抖动+旋转。</li>
-              <li><strong>出千破绽与干扰：</strong>平时自然抖动幅度更明显、节奏很慢或很快；出千破绽则是幅度更小、节奏居中的局部微抖（依次对应右手、左手、右脚、左脚、鼻子、右眼、左眼单独抖动）。</li>
+              <li><strong>出千破绽与干扰：</strong>平时玩家手部会有全端同步的自然慢／快晃动，也可点击「<strong>主动晃手</strong>」（快捷键 <strong>F</strong>）主动晃手迷惑对手（不计作出千）；真正出千则是幅度更轻、频率居中的短促局部微抖（依次对应右手、左手、右脚、左脚、鼻子、右眼、左眼单独抖动）。</li>
             </ul>
           </section>
           <section>
@@ -39,7 +39,7 @@ export const RulesModal: React.FC<RulesModalProps> = ({ onClose }) => {
             <ul>
               <li><strong>洗切身体部位换筹码：</strong>固定顺序 右手 → 左手 → 右脚 → 左脚 → 鼻子 → 右眼 → 左眼。</li>
               <li><strong>赎回系统：</strong>可自由挑选<strong>任意特定缺失部位</strong>花筹码赎回（价格略高于洗切），立即消除对应 QTE 干扰或恢复视野。</li>
-              <li><strong>误报惩罚与时效：</strong>作弊指认<strong>仅限在当前下注轮内提出</strong>，进入下一轮后上一轮的出千破绽即告失效，不可跨轮指控；误报不扣筹码而是失去下一部位，<strong>双目失明后指认失败将直接被砍头，游戏结束！</strong></li>
+              <li><strong>误报惩罚与时效：</strong>作弊指认<strong>仅限在本手牌内（翻前至摊牌结算结束前）提出</strong>，一旦开始下一手牌，上一手的出千记录即告清零，不可跨手指控；误报不扣筹码而是失去下一部位，<strong>双目失明后指认失败将直接被砍头，游戏结束！</strong></li>
             </ul>
           </section>
           <section>

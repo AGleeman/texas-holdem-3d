@@ -1662,4 +1662,69 @@ describe('WebSocket authoritative poker server', () => {
       await cPeerB.close();
     }
   });
+
+  it('broadcasts synchronized auto IDLE_TWITCH and manual FAUX_TWITCH bluffs without triggering cheat catches', async () => {
+    srv = createPokerServer({
+      port: 0,
+      host: '127.0.0.1',
+      statsFilePath: null,
+      seedDefaultRoom: false,
+      idleTwitchMinMs: 40,
+      idleTwitchMaxMs: 60,
+    });
+    const addr = await srv.listen();
+    const port = typeof addr === 'object' && addr ? addr.port : 3001;
+
+    const c1 = await openClient(port);
+    const c2 = await openClient(port);
+
+    try {
+      const id1P = c1.waitFor((m) => m.type === 'IDENTITY', 'c1 ID');
+      c1.send({
+        type: 'CREATE_ROOM',
+        name: 'Bluffer',
+        playerToken: 'TX-BLF001',
+        autoSit: true,
+        preferredSeatIndex: 0,
+        config: { startingChips: 1000, allowCheating: true },
+      });
+      const { roomCode } = await id1P;
+
+      const id2P = c2.waitFor((m) => m.type === 'IDENTITY', 'c2 ID');
+      c2.send({
+        type: 'JOIN_ROOM',
+        roomCode,
+        name: 'Watcher',
+        playerToken: 'TX-WTC002',
+        autoSit: true,
+        preferredSeatIndex: 1,
+      });
+      await id2P;
+      await c1.waitFor(
+        (m) => m.type === 'ROOM_STATE' && Boolean(m.view.seats[0] && m.view.seats[1]),
+        'both seated'
+      );
+
+      // Listen for server-synchronized auto IDLE_TWITCH on both clients
+      const auto1P = c1.waitFor((m) => m.type === 'IDLE_TWITCH' && m.twitch.manual === false, 'c1 auto idle twitch');
+      const auto2P = c2.waitFor((m) => m.type === 'IDLE_TWITCH' && m.twitch.manual === false, 'c2 auto idle twitch');
+      c1.send({ type: 'START_GAME', force: true });
+      await Promise.all([auto1P, auto2P]);
+
+      // Manual FAUX_TWITCH broadcasts to both clients and MUST NOT count as cheating
+      const man1P = c1.waitFor((m) => m.type === 'IDLE_TWITCH' && m.twitch.manual === true && m.twitch.seatIndex === 0, 'c1 manual fidget');
+      const man2P = c2.waitFor((m) => m.type === 'IDLE_TWITCH' && m.twitch.manual === true && m.twitch.seatIndex === 0, 'c2 manual fidget');
+      c1.send({ type: 'FAUX_TWITCH', variant: 'fast' });
+      const [, man2] = await Promise.all([man1P, man2P]);
+      expect(man2.twitch.variant).toBe('fast');
+
+      const objP = c2.waitFor((m) => m.type === 'OBJECTION_EVENT' && m.event.accuserSeat === 1, 'false accusation on bluff');
+      c2.send({ type: 'CALL_OBJECTION', targetSeatIndex: 0 });
+      const objMsg = await objP;
+      expect(objMsg.event.caught).toBe(false);
+    } finally {
+      await c1.close();
+      await c2.close();
+    }
+  });
 });

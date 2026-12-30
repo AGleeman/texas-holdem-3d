@@ -11,12 +11,14 @@ import {
   getBossReturnStyle,
   getCheatTwitchProfile,
   getHoldPose,
+  getIdleTwitchProfile,
   getNextBodyPart,
   getNextRedeemPart,
   getQteDifficulty,
   getRedeemableParts,
   getVisionState,
   loseNextBodyPart,
+  type IdleTwitchVariant,
 } from './bodyParts.js';
 import {
   createDeck,
@@ -45,6 +47,7 @@ import type {
   ClientRoomView,
   ClientSeatView,
   EngineResult,
+  IdleTwitchEvent,
   LobbyMember,
   ObjectionResultEvent,
   PotSlice,
@@ -472,6 +475,7 @@ export function sitDown(
     hatColor: appearance.hatColor,
     bossAway: false,
     parked: false,
+    lastFidgetAt: 0,
   };
   state.seats[seatIndex] = player;
   member.seatIndex = seatIndex;
@@ -634,6 +638,7 @@ export function addBotAsAdmin(state: RoomState, preferredSeat?: number): EngineR
     hatColor: botAppearance.hatColor,
     bossAway: false,
     parked: false,
+    lastFidgetAt: 0,
   };
   appendLog(state, `机器人 ${botName} 加入 ${seatLabel(seatIndex)} 号位`);
   return { ok: true };
@@ -768,6 +773,7 @@ export function resetRoomToWaiting(state: RoomState, logText?: string): void {
     s.unpunishedCheatCount = 0;
     s.cheatedThisStreet = false;
     s.falseObjectedThisHand = false;
+    s.lastFidgetAt = 0;
     s.peekInfo = null;
     s.bribeOffer = null;
     s.bribeSpecifyPending = false;
@@ -782,6 +788,7 @@ export function resetRoomToWaiting(state: RoomState, logText?: string): void {
     s.drunkEffect = null;
     s.bossAway = false;
     s.parked = false;
+    s.lastFidgetAt = 0;
   }
 
   state.updatedAt = Date.now();
@@ -987,6 +994,7 @@ function beginNewHand(state: RoomState, rng: () => number): EngineResult {
     s.unpunishedCheatCount = 0;
     s.cheatedThisStreet = false;
     s.falseObjectedThisHand = false;
+    s.lastFidgetAt = 0;
     s.peekInfo = null;
     s.bribeOffer = null;
     s.bribeSpecifyPending = false;
@@ -1346,7 +1354,6 @@ function resetStreetFlags(state: RoomState): void {
     p.streetBet = 0;
     p.actedThisStreet = false;
     p.cheatedThisStreet = false;
-    p.unpunishedCheatCount = 0;
     if (!p.folded && !p.allIn) {
       p.lastActionLabel = p.bossAway ? '老板暂离·托管' : '';
     }
@@ -1485,7 +1492,6 @@ function finalizeHandSettlement(state: RoomState): void {
     p.actedThisStreet = false;
     p.voluntarilyActedThisHand = false;
     p.cheatedThisStreet = false;
-    p.unpunishedCheatCount = 0;
     p.activeSwapSession = null;
     p.activeBribeSession = null;
     p.bribeOffer = null;
@@ -1650,6 +1656,47 @@ function resolveShowdown(state: RoomState): void {
     appendLog(state, `${seatLabel(w.seatIndex)} ${w.name} 凭「${w.handLabel}」赢得 ${w.amount}`);
   }
   finalizeHandSettlement(state);
+}
+
+// ======================= MANUAL FIDGET (BLUFF) =======================
+
+const MANUAL_FIDGET_COOLDOWN_MS = 1200;
+
+export function triggerManualFidget(
+  state: RoomState,
+  playerId: string,
+  variant?: IdleTwitchVariant,
+  rng: () => number = Math.random
+): EngineResult<IdleTwitchEvent> {
+  if (!state.config.allowCheating) return { ok: false, error: '本房间已禁用作弊与假动作' };
+  if (state.street === 'WAITING' || state.street === 'GAME_OVER') {
+    return { ok: false, error: '当前不在对局中' };
+  }
+  const player = findPlayerSeat(state, playerId);
+  if (!player) return { ok: false, error: '未入座' };
+  if (player.dead || player.bossAway) return { ok: false, error: '当前无法做动作' };
+  if (player.folded || player.holeCards.length === 0) {
+    return { ok: false, error: '未持牌时无法晃手' };
+  }
+  const now = Date.now();
+  if (now - player.lastFidgetAt < MANUAL_FIDGET_COOLDOWN_MS) {
+    return { ok: false, error: '手刚动过，稍等 1 秒再晃' };
+  }
+  player.lastFidgetAt = now;
+  const picked: IdleTwitchVariant =
+    variant === 'slow' || variant === 'fast' ? variant : rng() < 0.5 ? 'slow' : 'fast';
+  const prof = getIdleTwitchProfile(player.bodyParts, picked);
+  const event: IdleTwitchEvent = {
+    seatIndex: player.seatIndex,
+    variant: picked,
+    durationMs: prof.durationMs,
+    amplitude: prof.amplitude,
+    frequency: prof.frequency,
+    missingCount: prof.missingCount,
+    manual: true,
+    timestamp: now,
+  };
+  return { ok: true, data: event, effects: { idleTwitch: event } };
 }
 
 // ======================= CHEATING: SWAP =======================
@@ -2182,6 +2229,7 @@ export function resetGame(state: RoomState, requesterId: string): EngineResult {
     s.unpunishedCheatCount = 0;
     s.cheatedThisStreet = false;
     s.falseObjectedThisHand = false;
+    s.lastFidgetAt = 0;
     s.peekInfo = null;
     s.bribeOffer = null;
     s.bribeSpecifyPending = false;
@@ -2196,6 +2244,7 @@ export function resetGame(state: RoomState, requesterId: string): EngineResult {
     s.drunkEffect = null;
     s.bossAway = false;
     s.parked = false;
+    s.lastFidgetAt = 0;
   }
 
   appendLog(state, '对局已重置，所有玩家身体部位与基础筹码已恢复（赢余按比例封顶带入）');
@@ -2302,8 +2351,8 @@ export function callObjection(
   accuserPlayerId: string,
   targetSeatIndex: number
 ): EngineResult<ObjectionResultEvent> {
-  if (!isHandInProgress(state)) {
-    return { ok: false, error: '仅可在当前下注轮进行中提出异议，本轮结束即失效' };
+  if (state.street === 'WAITING' || state.street === 'GAME_OVER') {
+    return { ok: false, error: '当前阶段无法提出异议' };
   }
   const accuser = findPlayerSeat(state, accuserPlayerId);
   if (!accuser) return { ok: false, error: '只有入座玩家才能提出异议' };
