@@ -207,6 +207,8 @@ export function createRoomState(
     deadPotContribution: 0,
     communityCards: [],
     riggedCommunityQueue: [],
+    riggedCardOwnerSeat: null,
+    streetBribes: [],
     deck: [],
     seats: Array.from({ length: MAX_SEATS }, () => null),
     members: {
@@ -458,6 +460,8 @@ export function sitDown(
     peekInfo: null,
     bribeOffer: null,
     bribeSpecifyPending: false,
+    pendingSpecifyAmount: 0,
+    bribeRefundNotice: null,
     activeSwapSession: null,
     activeBribeSession: null,
     lastActionLabel: isHandInProgress(state) ? '观战待入局' : '',
@@ -505,6 +509,9 @@ function vacateSeat(state: RoomState, playerId: string): EngineResult {
 
   if (wasTurn) {
     state.turnSeq += 1;
+  }
+  if (wasActive && state.streetBribes.length > 0) {
+    reconcileRiggedQueueWithStreetBribes(state);
   }
   if (wasActive || wasTurn) {
     checkHandCompletionOrAdvance(state, wasTurn ? seatIdx : null);
@@ -615,6 +622,8 @@ export function addBotAsAdmin(state: RoomState, preferredSeat?: number): EngineR
     peekInfo: null,
     bribeOffer: null,
     bribeSpecifyPending: false,
+    pendingSpecifyAmount: 0,
+    bribeRefundNotice: null,
     activeSwapSession: null,
     activeBribeSession: null,
     lastActionLabel: '已准备',
@@ -731,6 +740,8 @@ export function resetRoomToWaiting(state: RoomState, logText?: string): void {
   state.deadPotContribution = 0;
   state.communityCards = [];
   state.riggedCommunityQueue = [];
+  state.riggedCardOwnerSeat = null;
+  state.streetBribes = [];
   state.deck = [];
   state.lastShowdown = null;
   state.lastObjection = null;
@@ -760,6 +771,8 @@ export function resetRoomToWaiting(state: RoomState, logText?: string): void {
     s.peekInfo = null;
     s.bribeOffer = null;
     s.bribeSpecifyPending = false;
+    s.pendingSpecifyAmount = 0;
+    s.bribeRefundNotice = null;
     s.activeSwapSession = null;
     s.activeBribeSession = null;
     s.ready = s.isBot;
@@ -956,6 +969,8 @@ function beginNewHand(state: RoomState, rng: () => number): EngineResult {
   state.deck = shuffleDeck(createDeck(), rng);
   state.communityCards = [];
   state.riggedCommunityQueue = [];
+  state.riggedCardOwnerSeat = null;
+  state.streetBribes = [];
   state.pot = 0;
   state.deadPotContribution = 0;
   state.currentBet = 0;
@@ -975,6 +990,8 @@ function beginNewHand(state: RoomState, rng: () => number): EngineResult {
     s.peekInfo = null;
     s.bribeOffer = null;
     s.bribeSpecifyPending = false;
+    s.pendingSpecifyAmount = 0;
+    s.bribeRefundNotice = null;
     s.activeSwapSession = null;
     s.activeBribeSession = null;
     s.lastActionLabel = '';
@@ -1099,6 +1116,9 @@ export function handleBetAction(
     player.lastActionLabel = '弃牌';
     player.activeSwapSession = null;
     player.activeBribeSession = null;
+    if (state.streetBribes.length > 0) {
+      reconcileRiggedQueueWithStreetBribes(state);
+    }
     appendLog(state, `${seatLabel(player.seatIndex)} ${player.name} 弃牌`);
   } else if (action === 'CHECK') {
     if (toCall > 0) return { ok: false, error: `需跟注 ${toCall} 才能继续，无法过牌` };
@@ -1326,6 +1346,7 @@ function resetStreetFlags(state: RoomState): void {
     p.streetBet = 0;
     p.actedThisStreet = false;
     p.cheatedThisStreet = false;
+    p.unpunishedCheatCount = 0;
     if (!p.folded && !p.allIn) {
       p.lastActionLabel = p.bossAway ? '老板暂离·托管' : '';
     }
@@ -1333,6 +1354,7 @@ function resetStreetFlags(state: RoomState): void {
 }
 
 function advanceStreet(state: RoomState): void {
+  settleStreetBribes(state);
   resetStreetFlags(state);
   state.turnSeq += 1;
 
@@ -1368,6 +1390,7 @@ function advanceStreet(state: RoomState): void {
 }
 
 function runOutAndShowdown(state: RoomState): void {
+  settleStreetBribes(state);
   while (state.communityCards.length < 5) {
     const nextCard = state.riggedCommunityQueue.shift() ?? state.deck.shift();
     if (!nextCard) break;
@@ -1446,6 +1469,11 @@ export function isPlayerCheatStabilized(player: SeatPlayer, now: number = Date.n
 }
 
 function finalizeHandSettlement(state: RoomState): void {
+  settleStreetBribes(state);
+  if (state.riggedCommunityQueue.length > 0) {
+    state.deck.push(...state.riggedCommunityQueue.splice(0));
+  }
+  state.riggedCardOwnerSeat = null;
   state.pot = 0;
   state.deadPotContribution = 0;
   state.currentBet = 0;
@@ -1457,10 +1485,12 @@ function finalizeHandSettlement(state: RoomState): void {
     p.actedThisStreet = false;
     p.voluntarilyActedThisHand = false;
     p.cheatedThisStreet = false;
+    p.unpunishedCheatCount = 0;
     p.activeSwapSession = null;
     p.activeBribeSession = null;
     p.bribeOffer = null;
     p.bribeSpecifyPending = false;
+    p.pendingSpecifyAmount = 0;
     p.peekInfo = null;
   }
   processBustDeaths(state);
@@ -1722,6 +1752,108 @@ export function resolveCheatSwap(
 
 // ======================= CHEATING: BRIBE =======================
 
+function pickWinningStreetBribe(
+  state: RoomState,
+  requireActive = true
+): RoomState['streetBribes'][number] | null {
+  const filtered = state.streetBribes.filter((bid) => {
+    const s = state.seats[bid.seatIndex];
+    if (!s || s.playerId !== bid.playerId) return false;
+    if (requireActive && (s.dead || s.folded)) return false;
+    return true;
+  });
+  if (filtered.length === 0) return null;
+  const fulfilled = filtered.filter(
+    (b) => b.rewardType === 'DEAL_FAVOR' || b.desiredCardId !== null
+  );
+  const pool = fulfilled.length > 0 ? fulfilled : filtered;
+  pool.sort((a, b) => {
+    if (b.amount !== a.amount) return b.amount - a.amount;
+    return a.firstSucceededAt - b.firstSucceededAt;
+  });
+  return pool[0] ?? null;
+}
+
+function reconcileRiggedQueueWithStreetBribes(
+  state: RoomState,
+  rng: () => number = Math.random
+): void {
+  if (state.riggedCommunityQueue.length > 0) {
+    state.deck.push(...state.riggedCommunityQueue.splice(0));
+  }
+  state.riggedCardOwnerSeat = null;
+  if (state.communityCards.length >= 5) return;
+
+  const winner = pickWinningStreetBribe(state, true);
+  if (!winner) return;
+  const winnerSeat = state.seats[winner.seatIndex];
+  if (!winnerSeat) return;
+
+  if (winner.rewardType === 'SPECIFY_DEAL') {
+    if (!winner.desiredCardId) return;
+    const deckIdx = state.deck.findIndex((c) => c.id === winner.desiredCardId);
+    if (deckIdx !== -1) {
+      const [drawnCard] = state.deck.splice(deckIdx, 1);
+      state.riggedCommunityQueue.push(drawnCard);
+      state.riggedCardOwnerSeat = winner.seatIndex;
+    }
+    return;
+  }
+
+  // DEAL_FAVOR
+  let deckIdx = -1;
+  if (winner.desiredCardId) {
+    deckIdx = state.deck.findIndex((c) => c.id === winner.desiredCardId);
+  }
+  if (deckIdx === -1) {
+    const scored = state.deck
+      .map((card) => ({
+        card,
+        score: scoreCardAttractiveness(card, winnerSeat.holeCards, state.communityCards) + rng() * 3,
+      }))
+      .sort((a, b) => b.score - a.score);
+    if (scored.length === 0) return;
+    const bestCard = scored[0].card;
+    winner.desiredCardId = bestCard.id;
+    deckIdx = state.deck.findIndex((c) => c.id === bestCard.id);
+  }
+  if (deckIdx !== -1) {
+    const [drawnCard] = state.deck.splice(deckIdx, 1);
+    state.riggedCommunityQueue.push(drawnCard);
+    state.riggedCardOwnerSeat = winner.seatIndex;
+  }
+}
+
+function settleStreetBribes(state: RoomState, rng: () => number = Math.random): void {
+  if (state.streetBribes.length === 0) return;
+  reconcileRiggedQueueWithStreetBribes(state, rng);
+  const winner = pickWinningStreetBribe(state, true) ?? pickWinningStreetBribe(state, false);
+  const now = Date.now();
+
+  for (const bid of state.streetBribes) {
+    if (winner && bid.playerId === winner.playerId) continue;
+    const loser = state.seats[bid.seatIndex];
+    if (loser && loser.playerId === bid.playerId && bid.amount > 0) {
+      // Secret refund: NO public log entry!
+      loser.chips += bid.amount;
+      loser.bribeSpecifyPending = false;
+      loser.pendingSpecifyAmount = 0;
+      loser.bribeRefundNotice = {
+        id: makeId('bref'),
+        amount: bid.amount,
+        message: `荷官在下一轮开始前悄悄将 ${bid.amount} 筹码退回你手里（本轮有人出价更高，荷官帮了对方）`,
+        timestamp: now,
+      };
+      if (loser.peekInfo?.kind === 'COMMUNITY') {
+        loser.peekInfo = null;
+      }
+    }
+  }
+
+  state.streetBribes = [];
+  state.riggedCardOwnerSeat = null;
+}
+
 export function startCheatBribe(
   state: RoomState,
   playerId: string,
@@ -1739,7 +1871,7 @@ export function startCheatBribe(
   }
   if (
     (rewardType === 'SPECIFY_DEAL' || rewardType === 'DEAL_FAVOR') &&
-    state.communityCards.length + state.riggedCommunityQueue.length >= 5
+    state.communityCards.length >= 5
   ) {
     return { ok: false, error: '5 张公共牌已发满，当前仅可选择偷窥暗牌' };
   }
@@ -1837,25 +1969,55 @@ export function resolveCheatBribe(
       }
     }
   } else if (session.rewardType === 'SPECIFY_DEAL') {
+    const now = Date.now();
     player.bribeSpecifyPending = true;
+    player.pendingSpecifyAmount += session.amount;
+    const existing = state.streetBribes.find((b) => b.playerId === player.playerId);
+    if (existing) {
+      existing.amount += session.amount;
+      existing.rewardType = 'SPECIFY_DEAL';
+    } else {
+      state.streetBribes.push({
+        seatIndex: player.seatIndex,
+        playerId: player.playerId,
+        amount: session.amount,
+        rewardType: 'SPECIFY_DEAL',
+        desiredCardId: null,
+        firstSucceededAt: now,
+      });
+    }
   } else {
-    // DEAL_FAVOR: dealer picks the best card for the player and queues it as next community card
-    const scored = state.deck
-      .map((card) => ({
-        card,
-        score: scoreCardAttractiveness(card, player.holeCards, state.communityCards) + rng() * 3,
-      }))
-      .sort((a, b) => b.score - a.score);
-    if (scored.length > 0 && state.communityCards.length + state.riggedCommunityQueue.length < 5) {
-      const bestCard = scored[0].card;
-      const deckIdx = state.deck.findIndex((c) => c.id === bestCard.id);
-      if (deckIdx !== -1) {
-        const [drawnCard] = state.deck.splice(deckIdx, 1);
-        state.riggedCommunityQueue.push(drawnCard);
+    // DEAL_FAVOR: record bid and let highest bidder control next community card
+    if (state.communityCards.length < 5) {
+      const now = Date.now();
+      const existing = state.streetBribes.find((b) => b.playerId === player.playerId);
+      if (existing) {
+        existing.amount += session.amount;
+        existing.rewardType = 'DEAL_FAVOR';
+        existing.desiredCardId = null;
+      } else {
+        state.streetBribes.push({
+          seatIndex: player.seatIndex,
+          playerId: player.playerId,
+          amount: session.amount,
+          rewardType: 'DEAL_FAVOR',
+          desiredCardId: null,
+          firstSucceededAt: now,
+        });
+      }
+      reconcileRiggedQueueWithStreetBribes(state, rng);
+      if (state.riggedCardOwnerSeat === player.seatIndex && state.riggedCommunityQueue[0]) {
+        const queued = state.riggedCommunityQueue[0];
         player.peekInfo = {
           kind: 'COMMUNITY',
-          card: drawnCard,
-          description: `荷官已暗中安排好牌：下一张公共牌为 ${formatCard(drawnCard)}`,
+          card: queued,
+          description: `荷官已暗中安排好牌：下一张公共牌为 ${formatCard(queued)}`,
+        };
+      } else if (player.holeCards[0]) {
+        player.peekInfo = {
+          kind: 'COMMUNITY',
+          card: player.holeCards[0],
+          description: '荷官暗中点了点头收下筹码，将在下一轮发牌时酌情照应',
         };
       }
     }
@@ -1924,25 +2086,51 @@ export function specifyBribeDeal(
   if (!player.bribeSpecifyPending) {
     return { ok: false, error: '没有待指定的发牌权限' };
   }
-  if (state.communityCards.length + state.riggedCommunityQueue.length >= 5) {
+  if (state.communityCards.length >= 5) {
     player.bribeSpecifyPending = false;
+    player.pendingSpecifyAmount = 0;
     return { ok: false, error: '公共牌已发满 5 张' };
   }
 
-  const deckIdx = state.deck.findIndex((c) => c.id === cardId);
-  if (deckIdx === -1) {
+  const inDeck = state.deck.some((c) => c.id === cardId);
+  const inQueued = state.riggedCommunityQueue.some((c) => c.id === cardId);
+  if (!inDeck && !inQueued) {
     // Do NOT clear bribeSpecifyPending so player can retry choosing another card
     return { ok: false, error: '该牌不在牌堆中（可能已发出或在他人手中），请换一张指定' };
   }
 
-  const [drawnCard] = state.deck.splice(deckIdx, 1);
-  state.riggedCommunityQueue.push(drawnCard);
+  const existing = state.streetBribes.find((b) => b.playerId === player.playerId);
+  if (existing) {
+    existing.rewardType = 'SPECIFY_DEAL';
+    existing.desiredCardId = cardId;
+  } else {
+    state.streetBribes.push({
+      seatIndex: player.seatIndex,
+      playerId: player.playerId,
+      amount: player.pendingSpecifyAmount,
+      rewardType: 'SPECIFY_DEAL',
+      desiredCardId: cardId,
+      firstSucceededAt: Date.now(),
+    });
+  }
   player.bribeSpecifyPending = false;
-  player.peekInfo = {
-    kind: 'COMMUNITY',
-    card: drawnCard,
-    description: `荷官已安排：下一张公共牌将发出 ${formatCard(drawnCard)}`,
-  };
+  player.pendingSpecifyAmount = 0;
+
+  reconcileRiggedQueueWithStreetBribes(state);
+  if (state.riggedCardOwnerSeat === player.seatIndex && state.riggedCommunityQueue[0]) {
+    const queued = state.riggedCommunityQueue[0];
+    player.peekInfo = {
+      kind: 'COMMUNITY',
+      card: queued,
+      description: `荷官已安排：下一张公共牌将发出 ${formatCard(queued)}`,
+    };
+  } else if (player.holeCards[0]) {
+    player.peekInfo = {
+      kind: 'COMMUNITY',
+      card: player.holeCards[0],
+      description: '荷官已收下筹码并记下你的要求，将在下一轮发牌时酌情照应',
+    };
+  }
   state.updatedAt = Date.now();
   return { ok: true };
 }
@@ -1968,6 +2156,8 @@ export function resetGame(state: RoomState, requesterId: string): EngineResult {
   state.pot = 0;
   state.communityCards = [];
   state.riggedCommunityQueue = [];
+  state.riggedCardOwnerSeat = null;
+  state.streetBribes = [];
   state.deck = [];
   state.lastShowdown = null;
   state.lastObjection = null;
@@ -1995,6 +2185,8 @@ export function resetGame(state: RoomState, requesterId: string): EngineResult {
     s.peekInfo = null;
     s.bribeOffer = null;
     s.bribeSpecifyPending = false;
+    s.pendingSpecifyAmount = 0;
+    s.bribeRefundNotice = null;
     s.activeSwapSession = null;
     s.activeBribeSession = null;
     s.ready = s.isBot;
@@ -2110,8 +2302,8 @@ export function callObjection(
   accuserPlayerId: string,
   targetSeatIndex: number
 ): EngineResult<ObjectionResultEvent> {
-  if (state.street === 'WAITING' || state.street === 'GAME_OVER') {
-    return { ok: false, error: '当前阶段无法提出异议' };
+  if (!isHandInProgress(state)) {
+    return { ok: false, error: '仅可在当前下注轮进行中提出异议，本轮结束即失效' };
   }
   const accuser = findPlayerSeat(state, accuserPlayerId);
   if (!accuser) return { ok: false, error: '只有入座玩家才能提出异议' };
@@ -2134,6 +2326,9 @@ export function callObjection(
     target.activeBribeSession = null;
     target.bribeOffer = null;
     target.bribeSpecifyPending = false;
+    target.pendingSpecifyAmount = 0;
+    state.streetBribes = state.streetBribes.filter((b) => b.playerId !== target.playerId);
+    reconcileRiggedQueueWithStreetBribes(state);
 
     const { nextParts, lostPart, isBlind } = loseNextBodyPart(target.bodyParts);
     target.bodyParts = nextParts;
@@ -2343,6 +2538,8 @@ export function setBossAway(
           state.autoDealAt = null;
           state.communityCards = [];
           state.riggedCommunityQueue = [];
+          state.riggedCardOwnerSeat = null;
+          state.streetBribes = [];
           state.deck = [];
           state.dealerSeatIndex = -1;
           state.smallBlindSeatIndex = -1;
@@ -2363,6 +2560,8 @@ export function setBossAway(
             s.peekInfo = null;
             s.bribeOffer = null;
             s.bribeSpecifyPending = false;
+            s.pendingSpecifyAmount = 0;
+            s.bribeRefundNotice = null;
             s.activeSwapSession = null;
             s.activeBribeSession = null;
             s.lastActionLabel = s.bossAway ? '老板来了·暂离' : s.isBot ? '已准备' : '';
@@ -2393,6 +2592,9 @@ export function setBossAway(
         player.folded = true;
         player.actedThisStreet = true;
         player.lastActionLabel = '老板暂离·退盲';
+        if (state.streetBribes.length > 0) {
+          reconcileRiggedQueueWithStreetBribes(state);
+        }
         appendLog(
           state,
           `${seatLabel(player.seatIndex)} ${player.name} 触发老板键暂离（仅下盲注未行动），已取消并退还盲注 ${refund}！`,
@@ -2780,6 +2982,7 @@ export function buildClientView(state: RoomState, viewerPlayerId: string): Clien
         activeBribeSession: s.activeBribeSession,
         bribeOffer: s.bribeOffer,
         bribeSpecifyPending: s.bribeSpecifyPending,
+        bribeRefundNotice: s.bribeRefundNotice ? { ...s.bribeRefundNotice } : null,
         peekInfo: s.peekInfo,
         cheatedThisStreet: s.cheatedThisStreet,
         unpunishedCheatCount: s.unpunishedCheatCount,

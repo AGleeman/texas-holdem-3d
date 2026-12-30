@@ -1113,4 +1113,135 @@ describe('pokerEngine lifecycle, dealing-only bribe, objection, and beheading', 
     expect(setSeatParked(st, waitingPlayer.playerId, false).ok).toBe(true);
     expect(waitingPlayer.parked).toBe(false);
   });
+
+  it('resolves concurrent dealer bribes in favor of the highest bidder and secretly refunds others before next street', () => {
+    const st = createRoomState('BRBX', 'p1', 'P1', { startingChips: 1000, smallBlind: 10, bigBlind: 20 });
+    joinRoom(st, 'p2', 'P2');
+    joinRoom(st, 'p3', 'P3');
+    sitDown(st, 'p1', 0);
+    sitDown(st, 'p2', 1);
+    sitDown(st, 'p3', 2);
+    expect(startGame(st, 'p1', () => 0.35, true).ok).toBe(true);
+
+    const cardA = st.deck[st.deck.length - 1];
+    const cardB = st.deck[st.deck.length - 2];
+    const p1Before = st.seats[0]!.chips;
+    const p2Before = st.seats[1]!.chips;
+    const p3Before = st.seats[2]!.chips;
+
+    // P1 bribes 100 (SPECIFY_DEAL -> cardA)
+    const b1 = startCheatBribe(st, 'p1', 100, 'SPECIFY_DEAL');
+    expect(b1.ok).toBe(true);
+    expect(resolveCheatBribe(st, 'p1', b1.data!.session.sessionId, true).ok).toBe(true);
+    expect(specifyBribeDeal(st, 'p1', cardA.id).ok).toBe(true);
+    expect(st.riggedCommunityQueue[0].id).toBe(cardA.id);
+
+    // P2 outbids with 300 (SPECIFY_DEAL -> cardB)
+    const b2 = startCheatBribe(st, 'p2', 300, 'SPECIFY_DEAL');
+    expect(b2.ok).toBe(true);
+    expect(resolveCheatBribe(st, 'p2', b2.data!.session.sessionId, true).ok).toBe(true);
+    expect(specifyBribeDeal(st, 'p2', cardB.id).ok).toBe(true);
+    expect(st.riggedCommunityQueue[0].id).toBe(cardB.id);
+
+    // P3 bribes 200 (DEAL_FAVOR) — still lower than P2's 300!
+    const b3 = startCheatBribe(st, 'p3', 200, 'DEAL_FAVOR');
+    expect(b3.ok).toBe(true);
+    expect(resolveCheatBribe(st, 'p3', b3.data!.session.sessionId, true).ok).toBe(true);
+    expect(st.riggedCommunityQueue[0].id).toBe(cardB.id);
+
+    // 52-card invariant must hold during competing bribes
+    assertDeckInvariant(
+      st.deck,
+      [st.seats[0]!.holeCards, st.seats[1]!.holeCards, st.seats[2]!.holeCards],
+      st.communityCards,
+      st.riggedCommunityQueue
+    );
+
+    // Public logs must NEVER reveal bribes or refunds
+    expect(st.logs.some((l) => l.text.includes('贿赂') || l.text.includes('退回'))).toBe(false);
+
+    // Advance PREFLOP -> FLOP
+    expect(handleBetAction(st, st.seats[st.currentTurnSeatIndex!]!.playerId, 'CALL').ok).toBe(true);
+    expect(handleBetAction(st, st.seats[st.currentTurnSeatIndex!]!.playerId, 'CALL').ok).toBe(true);
+    expect(handleBetAction(st, st.seats[st.currentTurnSeatIndex!]!.playerId, 'CHECK').ok).toBe(true);
+    expect(st.street).toBe('FLOP');
+
+    // P2's cardB appears first on flop; P1 & P3 got secretly refunded!
+    expect(st.communityCards[0].id).toBe(cardB.id);
+    expect(st.seats[0]!.chips).toBe(p1Before - 20); // 100 bribe refunded (only 20 preflop call spent if BTN)
+    expect(st.seats[1]!.chips).toBe(p2Before - 300 - 10); // 300 bribe kept + 10 SB call
+    expect(st.seats[2]!.chips).toBe(p3Before); // 200 bribe refunded + BB already posted
+
+    const v1 = buildClientView(st, 'p1');
+    const v2 = buildClientView(st, 'p2');
+    const v3 = buildClientView(st, 'p3');
+    expect(v1.selfPrivate?.bribeRefundNotice?.amount).toBe(100);
+    expect(v3.selfPrivate?.bribeRefundNotice?.amount).toBe(200);
+    expect(v2.selfPrivate?.bribeRefundNotice).toBeNull();
+    // Still zero public log leak
+    expect(st.logs.some((l) => l.text.includes('贿赂') || l.text.includes('退回'))).toBe(false);
+    // Reset notice cleanly & check TURN -> RIVER competing bribes (4 cards on board must NOT block!)
+    expect(handleBetAction(st, st.seats[st.currentTurnSeatIndex!]!.playerId, 'CHECK').ok).toBe(true);
+    expect(handleBetAction(st, st.seats[st.currentTurnSeatIndex!]!.playerId, 'CHECK').ok).toBe(true);
+    expect(handleBetAction(st, st.seats[st.currentTurnSeatIndex!]!.playerId, 'CHECK').ok).toBe(true);
+    expect(st.street).toBe('TURN');
+    expect(st.communityCards).toHaveLength(4);
+
+    const riverCard1 = st.deck[st.deck.length - 1];
+    const riverCard2 = st.deck[st.deck.length - 2];
+    const p1TurnBefore = st.seats[0]!.chips;
+    const p2TurnBefore = st.seats[1]!.chips;
+
+    const tb1 = startCheatBribe(st, 'p1', 80, 'SPECIFY_DEAL');
+    expect(tb1.ok).toBe(true);
+    expect(resolveCheatBribe(st, 'p1', tb1.data!.session.sessionId, true).ok).toBe(true);
+    expect(specifyBribeDeal(st, 'p1', riverCard1.id).ok).toBe(true);
+
+    const tb2 = startCheatBribe(st, 'p2', 160, 'SPECIFY_DEAL');
+    expect(tb2.ok).toBe(true);
+    expect(resolveCheatBribe(st, 'p2', tb2.data!.session.sessionId, true).ok).toBe(true);
+    expect(specifyBribeDeal(st, 'p2', riverCard2.id).ok).toBe(true);
+
+    expect(handleBetAction(st, st.seats[st.currentTurnSeatIndex!]!.playerId, 'CHECK').ok).toBe(true);
+    expect(handleBetAction(st, st.seats[st.currentTurnSeatIndex!]!.playerId, 'CHECK').ok).toBe(true);
+    expect(handleBetAction(st, st.seats[st.currentTurnSeatIndex!]!.playerId, 'CHECK').ok).toBe(true);
+    expect(st.street).toBe('RIVER');
+    expect(st.communityCards[4].id).toBe(riverCard2.id);
+    expect(st.seats[0]!.chips).toBe(p1TurnBefore);
+    expect(st.seats[1]!.chips).toBe(p2TurnBefore - 160);
+    expect(buildClientView(st, 'p1').selfPrivate?.bribeRefundNotice?.amount).toBe(80);
+  });
+
+  it('expires unaccused cheats when the current betting round ends and blocks showdown accusations', () => {
+    const st = createRoomState('EXPR', 'p1', 'Cheater', { startingChips: 1000 });
+    joinRoom(st, 'p2', 'Accuser');
+    sitDown(st, 'p1', 0);
+    sitDown(st, 'p2', 1);
+    expect(startGame(st, 'p1', () => 0.3, true).ok).toBe(true);
+
+    // P1 cheats in PREFLOP
+    const swap = startCheatSwap(st, 'p1', 0, () => 0.3);
+    expect(swap.ok).toBe(true);
+    expect(resolveCheatSwap(st, 'p1', swap.data!.session.sessionId, true, 0, () => 0.3).ok).toBe(true);
+    expect(st.seats[0]!.unpunishedCheatCount).toBe(1);
+
+    // Advance PREFLOP -> FLOP without accusing
+    expect(handleBetAction(st, st.seats[st.currentTurnSeatIndex!]!.playerId, 'CALL').ok).toBe(true);
+    expect(handleBetAction(st, st.seats[st.currentTurnSeatIndex!]!.playerId, 'CHECK').ok).toBe(true);
+    expect(st.street).toBe('FLOP');
+
+    // Cheat expired! Calling objection on P1 now MUST be rejected as false accusation
+    expect(st.seats[0]!.unpunishedCheatCount).toBe(0);
+    const objFlop = callObjection(st, 'p2', 0);
+    expect(objFlop.ok).toBe(true);
+    expect(objFlop.data?.caught).toBe(false);
+
+    // Advance to SHOWDOWN -> callObjection MUST fail completely
+    while (st.street !== 'SHOWDOWN' && st.street !== 'GAME_OVER') {
+      const pid = st.seats[st.currentTurnSeatIndex!]!.playerId;
+      handleBetAction(st, pid, 'CHECK');
+    }
+    expect(st.street).toBe('SHOWDOWN');
+    expect(callObjection(st, 'p2', 0).ok).toBe(false);
+  });
 });

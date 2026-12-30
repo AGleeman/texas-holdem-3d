@@ -168,7 +168,7 @@ export const ActionBar: React.FC<ActionBarProps> = ({
   const canObject = Boolean(
     selfSeat &&
       !isDead &&
-      (isHandActive || isShowdown) &&
+      isHandActive &&
       alivePlayers.length >= 2
   );
 
@@ -491,11 +491,6 @@ export const ActionBar: React.FC<ActionBarProps> = ({
                   </button>
                 )}
               </>
-            )}
-            {canObject && (
-              <button className="btn btn-danger" onClick={onOpenObjection}>
-                异议！指认出千
-              </button>
             )}
             {autoDealSec !== null ? (
               <span className="autodeal-pill">

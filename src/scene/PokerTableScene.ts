@@ -1031,7 +1031,7 @@ export class PokerTableScene {
         lastActionKey: '',
         bubbleRemaining: 0,
         betBounceRemaining: 0,
-        idleTwitchCooldown: 4 + Math.random() * 8,
+        idleTwitchCooldown: 0.6 + Math.random() * 2.0,
       });
     }
   }
@@ -2507,10 +2507,12 @@ export class PokerTableScene {
             const variant = Math.random() < 0.5 ? 'slow' : 'fast';
             const prof = getIdleTwitchProfile(seat.bodyParts, variant);
             node.stickman.triggerMicroTwitch(prof.durationMs, prof.amplitude, prof.frequency, 'idle');
-            node.idleTwitchCooldown = 6 + Math.random() * 11;
+            node.idleTwitchCooldown = 1.6 + Math.random() * 3.0;
           }
         } else {
-          node.idleTwitchCooldown = Math.max(node.idleTwitchCooldown, 3 + Math.random() * 5);
+          if (node.idleTwitchCooldown > 2.2) {
+            node.idleTwitchCooldown = 0.5 + Math.random() * 1.6;
+          }
         }
         node.stickman.update(dt, elapsed);
       }

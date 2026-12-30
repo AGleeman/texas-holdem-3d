@@ -173,6 +173,22 @@ export interface BribeOffer {
   cards: Card[];
 }
 
+export interface StreetBribeBid {
+  seatIndex: number;
+  playerId: string;
+  amount: number;
+  rewardType: 'SPECIFY_DEAL' | 'DEAL_FAVOR';
+  desiredCardId: string | null;
+  firstSucceededAt: number;
+}
+
+export interface BribeRefundNotice {
+  id: string;
+  amount: number;
+  message: string;
+  timestamp: number;
+}
+
 export interface PeekInfo {
   kind: 'COMMUNITY' | 'OPPONENT';
   card: Card;
@@ -230,6 +246,8 @@ export interface SeatPlayer {
   peekInfo: PeekInfo | null;
   bribeOffer: BribeOffer | null;
   bribeSpecifyPending: boolean;
+  pendingSpecifyAmount: number;
+  bribeRefundNotice: BribeRefundNotice | null;
   activeSwapSession: SwapQteSession | null;
   activeBribeSession: BribeQteSession | null;
   lastActionLabel: string;
@@ -324,6 +342,8 @@ export interface RoomState {
   deadPotContribution: number;
   communityCards: Card[];
   riggedCommunityQueue: Card[];
+  riggedCardOwnerSeat: number | null;
+  streetBribes: StreetBribeBid[];
   deck: Card[];
   seats: Array<SeatPlayer | null>;
   members: Record<string, LobbyMember>;
@@ -401,6 +421,7 @@ export interface ClientSelfPrivate {
   activeBribeSession: BribeQteSession | null;
   bribeOffer: BribeOffer | null;
   bribeSpecifyPending: boolean;
+  bribeRefundNotice: BribeRefundNotice | null;
   peekInfo: PeekInfo | null;
   cheatedThisStreet: boolean;
   unpunishedCheatCount: number;

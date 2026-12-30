@@ -214,7 +214,7 @@ export const CheatBribeQteModal: React.FC<CheatBribeQteModalProps> = ({
               </div>
             )}
             <p className="qte-desc">
-              换底牌请使用「暗中换牌」；贿赂荷官专用于<strong>操控发牌</strong>。筹码越多，绿色成功范围越大。
+              换底牌请使用「暗中换牌」；贿赂荷官专用于<strong>操控发牌</strong>。筹码越多，绿色成功范围越大。若本轮有多人同时贿赂荷官，荷官只帮出价最高者，下一轮开始前会将其他人的筹码悄悄退回。
             </p>
 
             <div className="reward-tabs">

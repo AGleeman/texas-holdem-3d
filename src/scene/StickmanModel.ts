@@ -568,7 +568,7 @@ export class StickmanRig {
     this.twitchFreq = frequency;
     this.twitchSource = source;
     if (source === 'cheat') {
-      this.postCheatGrace = 1.8;
+      this.postCheatGrace = 0.9;
     } else if (force) {
       this.postCheatGrace = 0;
     }

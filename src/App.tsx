@@ -173,6 +173,7 @@ export function App() {
 
   const autoSitAttemptKeyRef = useRef<string | null>(null);
   const prevSpecifyPendingRef = useRef(false);
+  const lastBribeRefundIdRef = useRef<string | null>(null);
   const pendingWalkInRef = useRef(false);
   const hasViewRef = useRef(false);
   const hasSelfSeatRef = useRef(false);
@@ -571,9 +572,19 @@ export function App() {
   ]);
 
   useEffect(() => {
+    const notice = view?.selfPrivate?.bribeRefundNotice;
+    if (!notice || notice.id === lastBribeRefundIdRef.current) return;
+    lastBribeRefundIdRef.current = notice.id;
+    if (!bossKeyActiveRef.current) {
+      showToast(`🤫 ${notice.message}`);
+    }
+  }, [view?.selfPrivate?.bribeRefundNotice, showToast]);
+
+  useEffect(() => {
     if (view && (view.street === 'WAITING' || view.street === 'SHOWDOWN' || view.street === 'GAME_OVER')) {
       setShowSwapModal(false);
       setShowBribeModal(false);
+      setShowObjectionModal(false);
     }
   }, [view?.street]);
 
