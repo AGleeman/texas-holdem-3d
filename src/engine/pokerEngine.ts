@@ -8,6 +8,7 @@ import {
   createFullBodyParts,
   getBodyPartChipValue,
   getBodyPartRedeemCost,
+  getBossReturnStyle,
   getCheatTwitchProfile,
   getHoldPose,
   getNextBodyPart,
@@ -75,6 +76,7 @@ export const DEFAULT_ROOM_CONFIG: RoomConfig = {
   persistent: false,
   aiCatchLevel: 'medium',
   maxCarryoverRatio: 0.5,
+  paused: false,
 };
 
 function normalizeAiCatchLevel(raw: unknown): AiCatchLevel {
@@ -186,6 +188,7 @@ export function createRoomState(
     persistent,
     aiCatchLevel,
     maxCarryoverRatio,
+    paused: Boolean(partialConfig?.paused ?? false),
   };
   const state: RoomState = {
     roomCode,
@@ -288,6 +291,7 @@ export function countDealEligiblePlayers(state: RoomState): number {
   return getOccupiedSeats(state).filter(
     (p) =>
       !p.dead &&
+      !p.bossAway &&
       (p.isBot || p.connected) &&
       (p.chips > 0 || (p.isBot && getNextBodyPart(p.bodyParts) !== null))
   ).length;
@@ -295,7 +299,13 @@ export function countDealEligiblePlayers(state: RoomState): number {
 
 export function hasHumanAwaitingWashCut(state: RoomState): boolean {
   return getOccupiedSeats(state).some(
-    (p) => !p.isBot && !p.dead && p.connected && p.chips <= 0 && getNextBodyPart(p.bodyParts) !== null
+    (p) =>
+      !p.isBot &&
+      !p.dead &&
+      !p.bossAway &&
+      p.connected &&
+      p.chips <= 0 &&
+      getNextBodyPart(p.bodyParts) !== null
   );
 }
 
@@ -455,6 +465,7 @@ export function sitDown(
     drunkEffect: null,
     bodyColor: appearance.bodyColor,
     hatColor: appearance.hatColor,
+    bossAway: false,
   };
   state.seats[seatIndex] = player;
   member.seatIndex = seatIndex;
@@ -608,6 +619,7 @@ export function addBotAsAdmin(state: RoomState, preferredSeat?: number): EngineR
     drunkEffect: null,
     bodyColor: botAppearance.bodyColor,
     hatColor: botAppearance.hatColor,
+    bossAway: false,
   };
   appendLog(state, `机器人 ${botName} 加入 ${seatLabel(seatIndex)} 号位`);
   return { ok: true };
@@ -679,6 +691,9 @@ export function adminUpdateConfig(state: RoomState, partial: Partial<RoomConfig>
       state.expiresAt = null;
     }
   }
+  if (partial.paused !== undefined) {
+    state.config.paused = Boolean(partial.paused);
+  }
   if (partial.durationMinutes !== undefined) {
     const raw = Math.floor(Number(partial.durationMinutes));
     const val = Number.isFinite(raw) && raw > 0 ? Math.max(5, Math.min(720, raw)) : 0;
@@ -746,6 +761,7 @@ export function resetRoomToWaiting(state: RoomState, logText?: string): void {
     s.handsParticipated = 0;
     s.tableDrink = null;
     s.drunkEffect = null;
+    s.bossAway = false;
   }
 
   state.updatedAt = Date.now();
@@ -842,7 +858,7 @@ export function rebuyChips(state: RoomState, playerId: string): EngineResult {
 }
 
 function isPlayableSeat(p: SeatPlayer): boolean {
-  return !p.dead && p.chips > 0 && (p.isBot || p.connected);
+  return !p.dead && !p.bossAway && p.chips > 0 && (p.isBot || p.connected);
 }
 
 export function startGame(
@@ -904,7 +920,12 @@ export function startNextHand(
   const eligible = getOccupiedSeats(state).filter(isPlayableSeat);
   if (eligible.length < 2) {
     const waitingCut = getOccupiedSeats(state).some(
-      (p) => !p.dead && p.chips <= 0 && (p.isBot || p.connected) && getNextBodyPart(p.bodyParts) !== null
+      (p) =>
+        !p.dead &&
+        !p.bossAway &&
+        p.chips <= 0 &&
+        (p.isBot || p.connected) &&
+        getNextBodyPart(p.bodyParts) !== null
     );
     if (waitingCut) {
       return { ok: false, error: '有玩家筹码归零，请先洗切身体部位换取本金后再开启下一手' };
@@ -949,12 +970,18 @@ function beginNewHand(state: RoomState, rng: () => number): EngineResult {
     s.activeSwapSession = null;
     s.activeBribeSession = null;
     s.lastActionLabel = '';
-    if (!s.dead && s.chips > 0 && (s.isBot || s.connected)) {
+    if (!s.dead && !s.bossAway && s.chips > 0 && (s.isBot || s.connected)) {
       s.folded = false;
     } else {
       s.folded = true;
       s.actedThisStreet = true;
-      s.lastActionLabel = s.dead ? '已阵亡' : !s.isBot && !s.connected ? '离线观望' : '筹码归零';
+      s.lastActionLabel = s.dead
+        ? '已阵亡'
+        : s.bossAway
+        ? '老板来了·暂离'
+        : !s.isBot && !s.connected
+        ? '离线观望'
+        : '筹码归零';
     }
   }
 
@@ -1934,6 +1961,7 @@ export function resetGame(state: RoomState, requesterId: string): EngineResult {
     s.handsParticipated = 0;
     s.tableDrink = null;
     s.drunkEffect = null;
+    s.bossAway = false;
   }
 
   appendLog(state, '对局已重置，所有玩家身体部位与基础筹码已恢复（赢余按比例封顶带入）');
@@ -2195,6 +2223,90 @@ export function callObjection(
   }
 
   return { ok: true, data: event, effects: { objection: event } };
+}
+
+// ======================= BOSS KEY =======================
+
+export function setBossAway(
+  state: RoomState,
+  playerId: string,
+  away: boolean
+): EngineResult {
+  const player = findPlayerSeat(state, playerId);
+  if (!player) return { ok: false, error: '请先入座' };
+  const targetAway = Boolean(away);
+  if (player.bossAway === targetAway) {
+    return { ok: true };
+  }
+  const now = Date.now();
+
+  if (targetAway) {
+    player.bossAway = true;
+    const wasInHand = isHandInProgress(state) && !player.folded && player.holeCards.length > 0;
+    const wasTurn = state.currentTurnSeatIndex === player.seatIndex;
+    player.activeSwapSession = null;
+    player.activeBribeSession = null;
+    player.lastActionLabel = '老板来了·暂离';
+    if (wasInHand) {
+      player.folded = true;
+      player.actedThisStreet = true;
+      if (wasTurn) {
+        state.turnSeq += 1;
+        checkHandCompletionOrAdvance(state, player.seatIndex);
+      } else {
+        checkHandCompletionOrAdvance(state, null);
+      }
+    }
+    appendLog(
+      state,
+      `${seatLabel(player.seatIndex)} ${player.name} 触发老板键暂离，被绅士一拳放倒捆手拖走！`,
+      now
+    );
+    state.updatedAt = now;
+    return {
+      ok: true,
+      effects: {
+        bossAway: {
+          eventId: makeId('boss-away'),
+          seatIndex: player.seatIndex,
+          playerName: player.name,
+          bodyColor: player.bodyColor,
+          hatColor: player.hatColor,
+          timestamp: now,
+        },
+      },
+    };
+  }
+
+  player.bossAway = false;
+  player.lastActionLabel = isHandInProgress(state) ? '回归待下一手' : '已归位';
+  const returnStyle = getBossReturnStyle(player.bodyParts);
+  const styleText =
+    returnStyle === 'crawl'
+      ? '手脚并用爬'
+      : returnStyle === 'squat'
+      ? '没手下蹲蹦'
+      : '没手没脚滚';
+  appendLog(
+    state,
+    `${seatLabel(player.seatIndex)} ${player.name} ${styleText}回了原座位！`,
+    now
+  );
+  state.updatedAt = now;
+  return {
+    ok: true,
+    effects: {
+      bossReturn: {
+        eventId: makeId('boss-ret'),
+        seatIndex: player.seatIndex,
+        playerName: player.name,
+        bodyColor: player.bodyColor,
+        hatColor: player.hatColor,
+        returnStyle,
+        timestamp: now,
+      },
+    },
+  };
 }
 
 // ======================= APPEARANCE =======================
@@ -2517,6 +2629,7 @@ export function buildClientView(state: RoomState, viewerPlayerId: string): Clien
       drunkEffect: s.drunkEffect ? { ...s.drunkEffect } : null,
       bodyColor: s.bodyColor || getDefaultSeatAppearance(s.seatIndex).bodyColor,
       hatColor: s.hatColor || getDefaultSeatAppearance(s.seatIndex).hatColor,
+      bossAway: Boolean(s.bossAway),
     };
   });
 

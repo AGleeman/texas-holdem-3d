@@ -1,6 +1,7 @@
 import type {
   BodyPartKey,
   BodyParts,
+  BossReturnStyle,
   HoldPose,
   QteDifficulty,
   RedeemablePartInfo,
@@ -197,6 +198,12 @@ export function getHoldPose(parts: BodyParts): HoldPose {
   if (parts.rightFoot) return 'right_foot';
   if (parts.leftFoot) return 'left_foot';
   return 'mouth';
+}
+
+export function getBossReturnStyle(parts: BodyParts): BossReturnStyle {
+  if (parts.rightHand || parts.leftHand) return 'crawl';
+  if (parts.rightFoot || parts.leftFoot) return 'squat';
+  return 'roll';
 }
 
 export function getVisionState(parts: BodyParts): VisionState {

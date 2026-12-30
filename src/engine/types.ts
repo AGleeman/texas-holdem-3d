@@ -35,6 +35,28 @@ export type BribeRewardType = 'SPECIFY_DEAL' | 'DEAL_FAVOR' | 'PEEK';
 
 export type AiCatchLevel = 'low' | 'medium' | 'high';
 
+export type BossKeyMode = 'report' | 'copywriting' | 'spc_case';
+export type BossReturnStyle = 'crawl' | 'squat' | 'roll';
+
+export interface BossAwayEvent {
+  eventId: string;
+  seatIndex: number;
+  playerName: string;
+  bodyColor: string;
+  hatColor: string;
+  timestamp: number;
+}
+
+export interface BossReturnEvent {
+  eventId: string;
+  seatIndex: number;
+  playerName: string;
+  bodyColor: string;
+  hatColor: string;
+  returnStyle: BossReturnStyle;
+  timestamp: number;
+}
+
 export type ShopItemId = 'flower' | 'coffee' | 'egg' | 'slipper';
 export type PropItemId = 'flower' | 'coffee' | 'coffee_splash' | 'egg' | 'slipper';
 export type DrinkCategory = 'spirit' | 'cocktail';
@@ -163,6 +185,8 @@ export interface RoomConfig {
   aiCatchLevel: AiCatchLevel;
   /** Max fraction of base startingChips that can be carried into a game (0..1) */
   maxCarryoverRatio: number;
+  /** Paused by server owner: config preserved on disk, hidden & closed to new joins */
+  paused?: boolean;
 }
 
 export interface SeatPlayer {
@@ -200,6 +224,7 @@ export interface SeatPlayer {
   drunkEffect: DrunkEffect | null;
   bodyColor: string;
   hatColor: string;
+  bossAway: boolean;
 }
 
 export interface LobbyMember {
@@ -337,6 +362,7 @@ export interface ClientSeatView {
   drunkEffect: DrunkEffect | null;
   bodyColor: string;
   hatColor: string;
+  bossAway: boolean;
 }
 
 export interface NextExchangePartInfo {
@@ -411,6 +437,8 @@ export interface EngineSideEffects {
   partLoss?: PartLossEvent;
   propThrow?: PropThrowEvent;
   waiterDelivery?: WaiterDeliveryEvent;
+  bossAway?: BossAwayEvent;
+  bossReturn?: BossReturnEvent;
 }
 
 export interface EngineResult<T = void> {

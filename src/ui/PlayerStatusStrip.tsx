@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import type { ClientRoomView } from '../engine/types.js';
+import type { BossKeyMode, ClientRoomView } from '../engine/types.js';
 import { BODY_PART_LABELS, BODY_PART_SEQUENCE, HOLD_POSE_LABELS, VISION_STATE_LABELS } from '../engine/bodyParts.js';
 import { Card2D } from './Card2D.js';
 
@@ -7,6 +7,9 @@ interface PlayerStatusStripProps {
   view: ClientRoomView;
   isLocal: boolean;
   yawDeg: number;
+  bossKeyMode: BossKeyMode;
+  onTriggerBossKey: () => void;
+  onChangeBossKeyMode: (mode: BossKeyMode) => void;
   onCopyInvite: () => void;
   onResetYaw: () => void;
   onOpenScoreboard: () => void;
@@ -39,6 +42,9 @@ export const PlayerStatusStrip: React.FC<PlayerStatusStripProps> = ({
   view,
   isLocal,
   yawDeg,
+  bossKeyMode,
+  onTriggerBossKey,
+  onChangeBossKeyMode,
   onCopyInvite,
   onResetYaw,
   onOpenScoreboard,
@@ -148,6 +154,24 @@ export const PlayerStatusStrip: React.FC<PlayerStatusStripProps> = ({
           </div>
         )}
 
+        <select
+          className="boss-mode-select hide-sm"
+          aria-label="老板键伪装界面"
+          title="选择老板键切换的伪装页面"
+          value={bossKeyMode}
+          onChange={(e) => onChangeBossKeyMode(e.target.value as BossKeyMode)}
+        >
+          <option value="report">报表</option>
+          <option value="copywriting">文案</option>
+          <option value="spc_case">最高院案例</option>
+        </select>
+        <button
+          className="btn btn-boss btn-xs"
+          title="快捷键 F2：立即切换伪装界面并暂离"
+          onClick={onTriggerBossKey}
+        >
+          老板键
+        </button>
         <button className="btn btn-secondary btn-xs" onClick={onOpenScoreboard}>
           计分榜
         </button>

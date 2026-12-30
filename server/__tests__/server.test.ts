@@ -1390,4 +1390,103 @@ describe('WebSocket authoritative poker server', () => {
       if (c2) await c2.close();
     }
   });
+
+  it('broadcasts BOSS_AWAY/BOSS_RETURN without stalling others and supports admin save & pause/resume', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'holdem-pause-'));
+    const adminFile = path.join(tmpDir, 'admin-config.json');
+    const roomsFile = path.join(tmpDir, 'persistent-rooms.json');
+
+    srv = createPokerServer({
+      port: 0,
+      host: '127.0.0.1',
+      statsFilePath: null,
+      seedDefaultRoom: true,
+      adminPassword: 'pw1234',
+      adminConfigFilePath: adminFile,
+      persistentRoomsFilePath: roomsFile,
+    });
+    const addr = await srv.listen();
+    const port = typeof addr === 'object' && addr ? addr.port : 3001;
+
+    const c1 = await openClient(port);
+    const c2 = await openClient(port);
+    const c3 = await openClient(port);
+
+    try {
+      // 1. Boss Key away & return broadcast
+      const id1P = c1.waitFor((m) => m.type === 'IDENTITY', 'c1 ID');
+      c1.send({ type: 'JOIN_ROOM', roomCode: 'MAIN', name: 'BossUser', playerToken: 'TX-BOSS01', autoSit: true, preferredSeatIndex: 0 });
+      await id1P;
+      const id2P = c2.waitFor((m) => m.type === 'IDENTITY', 'c2 ID');
+      c2.send({ type: 'JOIN_ROOM', roomCode: 'MAIN', name: 'Observer', playerToken: 'TX-OBS002', autoSit: true, preferredSeatIndex: 1 });
+      await id2P;
+      await c2.waitFor((m) => m.type === 'ROOM_STATE' && Boolean(m.view.seats[0] && m.view.seats[1]), 'both seated');
+
+      const awayP = c2.waitFor((m) => m.type === 'BOSS_AWAY' && m.event.seatIndex === 0, 'BOSS_AWAY broadcast');
+      c1.send({ type: 'BOSS_KEY', away: true });
+      await awayP;
+
+      const retP = c2.waitFor(
+        (m) => m.type === 'BOSS_RETURN' && m.event.seatIndex === 0 && m.event.returnStyle === 'crawl',
+        'BOSS_RETURN broadcast'
+      );
+      c1.send({ type: 'BOSS_KEY', away: false });
+      await retP;
+
+      // 2. Admin login -> edit & save -> pause MAIN -> hidden from /api/rooms & rejects JOIN_ROOM -> resume!
+      const login = await (
+        await fetch(`http://127.0.0.1:${port}/api/admin/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ password: 'pw1234' }),
+        })
+      ).json();
+      const headers = { 'Content-Type': 'application/json', 'X-Admin-Token': login.token };
+
+      const saveRes = await (
+        await fetch(`http://127.0.0.1:${port}/api/admin/save`, { method: 'POST', headers })
+      ).json();
+      expect(saveRes.ok).toBe(true);
+      expect(fs.existsSync(roomsFile)).toBe(true);
+
+      const left1P = c1.waitFor((m) => m.type === 'LEFT_ROOM', 'c1 ejected on pause');
+      const pauseRes = await (
+        await fetch(`http://127.0.0.1:${port}/api/admin/rooms/MAIN`, {
+          method: 'PATCH',
+          headers,
+          body: JSON.stringify({ action: 'pause', config: { startingChips: 3000 } }),
+        })
+      ).json();
+      expect(pauseRes.ok).toBe(true);
+      expect(pauseRes.room.paused).toBe(true);
+      await left1P;
+
+      const pubPaused = await (await fetch(`http://127.0.0.1:${port}/api/rooms`)).json();
+      expect(pubPaused.rooms.some((r: any) => r.roomCode === 'MAIN')).toBe(false);
+
+      const errP = c3.waitFor((m) => m.type === 'ERROR' && m.error.includes('暂停开放'), 'join rejected while paused');
+      c3.send({ type: 'JOIN_ROOM', roomCode: 'MAIN', name: 'LateUser', playerToken: 'TX-LATE03', autoSit: true });
+      await errP;
+
+      const resumeRes = await (
+        await fetch(`http://127.0.0.1:${port}/api/admin/rooms/MAIN`, {
+          method: 'PATCH',
+          headers,
+          body: JSON.stringify({ action: 'resume' }),
+        })
+      ).json();
+      expect(resumeRes.ok).toBe(true);
+      expect(resumeRes.room.paused).toBe(false);
+
+      const pubResumed = await (await fetch(`http://127.0.0.1:${port}/api/rooms`)).json();
+      const mainResumed = pubResumed.rooms.find((r: any) => r.roomCode === 'MAIN');
+      expect(mainResumed).toBeTruthy();
+      expect(mainResumed.startingChips).toBe(3000);
+    } finally {
+      await c1.close();
+      await c2.close();
+      await c3.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

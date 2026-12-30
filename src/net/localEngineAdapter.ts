@@ -26,6 +26,7 @@ import {
   resolveCheatBribe,
   resolveCheatSwap,
   serveFreeSpirit,
+  setBossAway,
   sitDown,
   specifyBribeDeal,
   standUp,
@@ -167,6 +168,8 @@ export class LocalGameClient implements GameTransport {
     if (effects.partLoss) this.emit({ type: 'PART_LOSS', partLoss: effects.partLoss });
     if (effects.propThrow) this.emit({ type: 'PROP_THROW', event: effects.propThrow });
     if (effects.waiterDelivery) this.emit({ type: 'WAITER_DELIVERY', event: effects.waiterDelivery });
+    if (effects.bossAway) this.emit({ type: 'BOSS_AWAY', event: effects.bossAway });
+    if (effects.bossReturn) this.emit({ type: 'BOSS_RETURN', event: effects.bossReturn });
   }
 
   private clearBotTimer(): void {
@@ -591,6 +594,9 @@ export class LocalGameClient implements GameTransport {
           bodyColor: payload.bodyColor,
           hatColor: payload.hatColor,
         });
+        break;
+      case 'BOSS_KEY':
+        res = setBossAway(st, pid, Boolean(payload.away));
         break;
       default:
         this.emit({ type: 'ERROR', error: `未知本地指令: ${type}` });

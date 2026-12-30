@@ -38,6 +38,7 @@ import {
   resolveCheatBribe,
   resolveCheatSwap,
   serveFreeSpirit,
+  setBossAway,
   sitDown,
   specifyBribeDeal,
   standUp,
@@ -182,7 +183,7 @@ export function createPokerServer(options = {}) {
   function syncPersistentRoomsToDisk() {
     const list = [];
     for (const [code, entry] of rooms.entries()) {
-      if (!entry.state.config.persistent) continue;
+      if (!entry.state.config.persistent && !entry.state.config.paused) continue;
       list.push({
         roomCode: code,
         config: { ...entry.state.config },
@@ -190,6 +191,7 @@ export function createPokerServer(options = {}) {
       });
     }
     adminStore.savePersistentRooms(list);
+    return list.length;
   }
 
   function createManagedRoom(roomCode, config = {}, botCount = 0) {
@@ -232,6 +234,7 @@ export function createPokerServer(options = {}) {
       roomCode: code,
       roomName: entry.state.roomName || `房间 ${code}`,
       persistent: Boolean(entry.state.config.persistent),
+      paused: Boolean(entry.state.config.paused),
       hostName:
         entry.clients.size === 0
           ? '暂无在线'
@@ -250,6 +253,7 @@ export function createPokerServer(options = {}) {
     const out = [];
     const now = Date.now();
     for (const [code, entry] of rooms.entries()) {
+      if (entry.state.config.paused) continue;
       const retained = isRoomRetainedWhenEmpty(entry.state, now);
       if (entry.clients.size === 0 && !retained) continue;
       if (entry.clients.size === 0 && entry.state.street === 'GAME_OVER' && !entry.state.config.persistent) {
@@ -366,6 +370,12 @@ export function createPokerServer(options = {}) {
     }
     if (effects.waiterDelivery) {
       broadcastEvent(roomCode, { type: 'WAITER_DELIVERY', event: effects.waiterDelivery });
+    }
+    if (effects.bossAway) {
+      broadcastEvent(roomCode, { type: 'BOSS_AWAY', event: effects.bossAway });
+    }
+    if (effects.bossReturn) {
+      broadcastEvent(roomCode, { type: 'BOSS_RETURN', event: effects.bossReturn });
     }
   }
 
@@ -650,7 +660,7 @@ export function createPokerServer(options = {}) {
       clearTimeout(room.cleanupTimer);
       room.cleanupTimer = null;
     }
-    if (room.state.config.persistent) return;
+    if (room.state.config.persistent || room.state.config.paused) return;
     if (room.clients.size === 0) {
       const remainingToExpiry =
         room.state.expiresAt !== null && room.state.street !== 'GAME_OVER'
@@ -949,6 +959,10 @@ export function createPokerServer(options = {}) {
         sendError(ws, `房间 ${code || '(空)'} 不存在`);
         return;
       }
+      if (room.state.config.paused) {
+        sendError(ws, `房间 ${code} 已被服主暂停开放，请稍后再试`);
+        return;
+      }
       if (room.cleanupTimer) {
         clearTimeout(room.cleanupTimer);
         room.cleanupTimer = null;
@@ -1148,6 +1162,9 @@ export function createPokerServer(options = {}) {
           hatColor: msg.hatColor,
         });
         break;
+      case 'BOSS_KEY':
+        res = setBossAway(state, pid, Boolean(msg.away));
+        break;
       default:
         sendError(ws, `未知消息类型: ${type}`);
         return;
@@ -1305,6 +1322,13 @@ export function createPokerServer(options = {}) {
       return;
     }
 
+    if (pathname === '/api/admin/save' && req.method === 'POST') {
+      if (!requireAdmin(req, res)) return;
+      const savedCount = syncPersistentRoomsToDisk();
+      sendJson(res, 200, { ok: true, savedCount });
+      return;
+    }
+
     if (pathname === '/api/admin/rooms' && req.method === 'GET') {
       if (!requireAdmin(req, res)) return;
       const list = Array.from(rooms.entries()).map(([code, entry]) =>
@@ -1376,6 +1400,25 @@ export function createPokerServer(options = {}) {
               entry.state.seats[i] = null;
             }
           }
+        } else if (parsed.action === 'pause') {
+          entry.state.config.paused = true;
+          recordHandIfSettled(entry);
+          for (const clientId of entry.clients.keys()) {
+            recordSeatSessionBeforeExit(entry, clientId);
+          }
+          for (const ws of entry.clients.values()) {
+            const meta = socketMeta.get(ws);
+            if (meta) meta.roomCode = null;
+            safeSend(ws, { type: 'ERROR', error: '服主已暂停开放该房间（配置已保留）' });
+            safeSend(ws, { type: 'LEFT_ROOM' });
+          }
+          entry.clients.clear();
+          clearBotTimer(entry);
+          clearTurnTimeout(entry);
+          clearAutoDeal(entry);
+          resetRoomToWaiting(entry.state, '服主已暂停开放该房间');
+        } else if (parsed.action === 'resume') {
+          entry.state.config.paused = false;
         }
         scheduleRoomExpiry(code);
         scheduleTurnTimeoutIfNeeded(code);

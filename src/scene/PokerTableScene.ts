@@ -1,6 +1,9 @@
 import * as THREE from 'three';
 import type {
   BodyPartKey,
+  BossAwayEvent,
+  BossReturnEvent,
+  BossReturnStyle,
   ClientRoomView,
   ClientSeatView,
   HoldPose,
@@ -123,6 +126,152 @@ interface SackKidnapAnim {
   tableShovePos: THREE.Vector3;
   tableShoveRot: THREE.Euler;
   repairDustCooldown: number;
+}
+
+interface BossAwayAnim {
+  seatIndex: number;
+  group: THREE.Group;
+  gentleman: THREE.Group;
+  gentRightArm: THREE.Group;
+  victim: THREE.Group;
+  ropeRing: THREE.Mesh;
+  startPos: THREE.Vector3;
+  targetPos: THREE.Vector3;
+  exitPos: THREE.Vector3;
+  elapsed: number;
+  punched: boolean;
+  dustCooldown: number;
+}
+
+interface BossReturnAnim {
+  seatIndex: number;
+  style: BossReturnStyle;
+  group: THREE.Group;
+  actor: THREE.Group;
+  leftArm: THREE.Group;
+  rightArm: THREE.Group;
+  leftLeg: THREE.Group;
+  rightLeg: THREE.Group;
+  startPos: THREE.Vector3;
+  endPos: THREE.Vector3;
+  facingAngle: number;
+  elapsed: number;
+  dustCooldown: number;
+}
+
+function makeGentlemanActor(): { group: THREE.Group; rightArmPivot: THREE.Group } {
+  const group = new THREE.Group();
+  const tuxMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.48 });
+  const shirtMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.4 });
+  const tieMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.45 });
+  const goldMat = new THREE.MeshStandardMaterial({ color: 0xfbbf24, roughness: 0.25, metalness: 0.8 });
+
+  const legL = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.038, 0.62, 8), tuxMat);
+  legL.position.set(-0.08, 0.31, 0);
+  const legR = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.038, 0.62, 8), tuxMat);
+  legR.position.set(0.08, 0.31, 0);
+  const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.125, 0.11, 0.66, 10), tuxMat);
+  torso.position.y = 0.92;
+  const shirt = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.32, 0.14), shirtMat);
+  shirt.position.set(0, 1.05, 0.055);
+  const tie = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.26, 0.025), tieMat);
+  tie.position.set(0, 1.03, 0.135);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.19, 12, 12), shirtMat);
+  head.position.y = 1.44;
+  // Golden monocle on right eye
+  const monocle = new THREE.Mesh(new THREE.TorusGeometry(0.046, 0.008, 6, 14), goldMat);
+  monocle.position.set(-0.072, 1.46, 0.18);
+  // Tall black gentleman top hat
+  const hatBrim = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.025, 16), tuxMat);
+  hatBrim.position.y = 1.59;
+  const hatCrown = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.18, 0.32, 16), tuxMat);
+  hatCrown.position.y = 1.76;
+  const hatBand = new THREE.Mesh(new THREE.CylinderGeometry(0.182, 0.182, 0.045, 16), tieMat);
+  hatBand.position.y = 1.635;
+
+  const leftArm = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.032, 0.48, 8), tuxMat);
+  leftArm.position.set(0.17, 0.96, 0.12);
+  leftArm.rotation.x = -0.35;
+  const leftGlove = new THREE.Mesh(new THREE.SphereGeometry(0.06, 8, 8), shirtMat);
+  leftGlove.position.set(0.17, 0.78, 0.25);
+
+  const rightArmPivot = new THREE.Group();
+  rightArmPivot.position.set(-0.16, 1.15, 0);
+  const rightArm = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.032, 0.5, 8), tuxMat);
+  rightArm.position.set(0, -0.22, 0.1);
+  rightArm.rotation.x = -0.5;
+  const rightGlove = new THREE.Mesh(new THREE.SphereGeometry(0.072, 8, 8), shirtMat);
+  rightGlove.position.set(0, -0.36, 0.28);
+  rightArmPivot.add(rightArm, rightGlove);
+
+  group.add(legL, legR, torso, shirt, tie, head, monocle, hatBrim, hatCrown, hatBand, leftArm, leftGlove, rightArmPivot);
+  return { group, rightArmPivot };
+}
+
+function makeCustomReturnStickman(
+  bodyColor: string,
+  hatColor: string,
+  hasHands: boolean,
+  hasFeet: boolean
+): {
+  group: THREE.Group;
+  leftArm: THREE.Group;
+  rightArm: THREE.Group;
+  leftLeg: THREE.Group;
+  rightLeg: THREE.Group;
+} {
+  const group = new THREE.Group();
+  const bodyMat = new THREE.MeshStandardMaterial({ color: bodyColor || '#f8fafc', roughness: 0.48 });
+  const hatMat = new THREE.MeshStandardMaterial({ color: hatColor || '#2563eb', roughness: 0.5 });
+  const bandMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.45 });
+
+  const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.072, 0.068, 0.66, 8), bodyMat);
+  torso.position.y = 0.72;
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.2, 12, 10), bodyMat);
+  head.position.y = 1.24;
+  const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.26, 0.025, 14), hatMat);
+  brim.position.y = 1.38;
+  const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.18, 0.16, 12), hatMat);
+  crown.position.y = 1.46;
+  const ribbon = new THREE.Mesh(new THREE.CylinderGeometry(0.182, 0.184, 0.032, 12), bandMat);
+  ribbon.position.y = 1.41;
+
+  const leftArm = new THREE.Group();
+  leftArm.position.set(0.11, 0.98, 0);
+  const rightArm = new THREE.Group();
+  rightArm.position.set(-0.11, 0.98, 0);
+  if (hasHands) {
+    const la = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.032, 0.48, 6), bodyMat);
+    la.position.y = -0.22;
+    leftArm.add(la);
+    const ra = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.032, 0.48, 6), bodyMat);
+    ra.position.y = -0.22;
+    rightArm.add(ra);
+  } else {
+    const stubMat = new THREE.MeshStandardMaterial({ color: 0xfef3c7, roughness: 0.75 });
+    leftArm.add(new THREE.Mesh(new THREE.SphereGeometry(0.065, 8, 8), stubMat));
+    rightArm.add(new THREE.Mesh(new THREE.SphereGeometry(0.065, 8, 8), stubMat));
+  }
+
+  const leftLeg = new THREE.Group();
+  leftLeg.position.set(0.08, 0.42, 0);
+  const rightLeg = new THREE.Group();
+  rightLeg.position.set(-0.08, 0.42, 0);
+  if (hasFeet) {
+    const ll = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.036, 0.44, 6), bodyMat);
+    ll.position.y = -0.22;
+    leftLeg.add(ll);
+    const rl = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.036, 0.44, 6), bodyMat);
+    rl.position.y = -0.22;
+    rightLeg.add(rl);
+  } else {
+    const stubMat = new THREE.MeshStandardMaterial({ color: 0xfef3c7, roughness: 0.75 });
+    leftLeg.add(new THREE.Mesh(new THREE.SphereGeometry(0.065, 8, 8), stubMat));
+    rightLeg.add(new THREE.Mesh(new THREE.SphereGeometry(0.065, 8, 8), stubMat));
+  }
+
+  group.add(torso, head, brim, crown, ribbon, leftArm, rightArm, leftLeg, rightLeg);
+  return { group, leftArm, rightArm, leftLeg, rightLeg };
 }
 
 function makeMiniActor(bodyColor: number, isWorker = false): {
@@ -447,6 +596,9 @@ export class PokerTableScene {
   private waiterModel: { group: THREE.Group; trayDrinkMat: THREE.MeshStandardMaterial };
   private waiterAnim: WaiterDeliveryAnim | null = null;
   private kidnapAnim: SackKidnapAnim | null = null;
+  private bossAwayAnims: BossAwayAnim[] = [];
+  private bossReturnAnims: BossReturnAnim[] = [];
+  private returningSeatHideSet = new Set<number>();
   private shakeRemaining = 0;
   private smoothDrunkIntensity = 0;
   private baseFov = 58;
@@ -1488,8 +1640,9 @@ export class PokerTableScene {
 
     // Occupied seat
     node.cushionMesh.visible = false;
-    // Hide own 3rd-person stickman mesh so camera sits cleanly in first person
-    node.stickman.root.visible = !isSelf;
+    // Hide own 3rd-person stickman mesh, boss-away seats, and seats currently mid-return animation
+    const hideStickman = isSelf || Boolean(seat.bossAway) || this.returningSeatHideSet.has(seat.seatIndex);
+    node.stickman.root.visible = !hideStickman;
     node.nameSprite.visible = !isSelf;
 
     // Trigger 3D betting chip toss, push pose, and callout bubble when state advances
@@ -1576,6 +1729,8 @@ export class PokerTableScene {
       ? '已砍头'
       : seat.dead
       ? '已阵亡'
+      : seat.bossAway
+      ? '老板来了(暂离)'
       : !seat.isBot && !seat.connected
       ? '已离线'
       : isWaiting
@@ -1892,6 +2047,118 @@ export class PokerTableScene {
       tableShoveRot: new THREE.Euler(-0.08, 0.24, -0.14),
       repairDustCooldown: 0,
     };
+  }
+
+  private disposeTempGroup(group: THREE.Group): void {
+    this.scene.remove(group);
+    group.traverse((o) => {
+      if (o instanceof THREE.Mesh) {
+        o.geometry.dispose();
+        if (Array.isArray(o.material)) o.material.forEach((m) => m.dispose());
+        else o.material.dispose();
+      }
+    });
+  }
+
+  public triggerBossAway(event: BossAwayEvent): void {
+    const node = this.seatNodes[event.seatIndex];
+    if (!node) return;
+    const targetPos = node.position.clone();
+    const len = Math.max(0.01, Math.hypot(targetPos.x, targetPos.z));
+    const outX = targetPos.x / len;
+    const outZ = targetPos.z / len;
+    const startPos = new THREE.Vector3(targetPos.x + outX * 5.8, 0, targetPos.z + outZ * 5.8);
+    const standPos = new THREE.Vector3(targetPos.x + outX * 0.9, 0, targetPos.z + outZ * 0.9);
+    const exitPos = startPos.clone();
+
+    const group = new THREE.Group();
+    const gent = makeGentlemanActor();
+    gent.group.position.copy(startPos);
+    group.add(gent.group);
+
+    const vic = makeCustomReturnStickman(event.bodyColor, event.hatColor, true, true);
+    vic.group.position.copy(targetPos);
+    vic.group.rotation.y = node.facingAngle;
+    group.add(vic.group);
+
+    const ropeRing = new THREE.Mesh(
+      new THREE.TorusGeometry(0.18, 0.025, 6, 14),
+      new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.78 })
+    );
+    ropeRing.position.set(0, 0.76, 0.14);
+    ropeRing.rotation.x = Math.PI / 2;
+    ropeRing.visible = false;
+    vic.group.add(ropeRing);
+
+    this.scene.add(group);
+    this.showActionBubble(
+      node,
+      '🎩 绅士一拳放倒捆手拖走！',
+      'rgba(30, 41, 59, 0.95)',
+      '#fbbf24',
+      '#fef08a'
+    );
+    this.bossAwayAnims.push({
+      seatIndex: event.seatIndex,
+      group,
+      gentleman: gent.group,
+      gentRightArm: gent.rightArmPivot,
+      victim: vic.group,
+      ropeRing,
+      startPos,
+      targetPos: standPos,
+      exitPos,
+      elapsed: 0,
+      punched: false,
+      dustCooldown: 0,
+    });
+  }
+
+  public triggerBossReturn(event: BossReturnEvent): void {
+    const node = this.seatNodes[event.seatIndex];
+    if (!node) return;
+    this.returningSeatHideSet.add(event.seatIndex);
+    node.stickman.root.visible = false;
+
+    const endPos = node.position.clone();
+    const len = Math.max(0.01, Math.hypot(endPos.x, endPos.z));
+    const startPos = new THREE.Vector3(
+      endPos.x + (endPos.x / len) * 6.0,
+      0,
+      endPos.z + (endPos.z / len) * 6.0
+    );
+
+    const hasHands = event.returnStyle === 'crawl';
+    const hasFeet = event.returnStyle !== 'roll';
+    const built = makeCustomReturnStickman(event.bodyColor, event.hatColor, hasHands, hasFeet);
+    const group = new THREE.Group();
+    built.group.position.copy(startPos);
+    group.add(built.group);
+    this.scene.add(group);
+
+    const bubble =
+      event.returnStyle === 'crawl'
+        ? '🐾 手脚并用爬回原位！'
+        : event.returnStyle === 'squat'
+        ? '🦵 没手下蹲蹦回原位！'
+        : '🌀 没手没脚滚回原位！';
+    this.showActionBubble(node, bubble, 'rgba(6, 95, 70, 0.94)', '#34d399', '#fef08a');
+
+    this.bossReturnAnims.push({
+      seatIndex: event.seatIndex,
+      style: event.returnStyle,
+      group,
+      actor: built.group,
+      leftArm: built.leftArm,
+      rightArm: built.rightArm,
+      leftLeg: built.leftLeg,
+      rightLeg: built.rightLeg,
+      startPos,
+      endPos,
+      facingAngle: node.facingAngle,
+      elapsed: 0,
+      dustCooldown: 0,
+    });
   }
 
   public resetCameraYaw(): void {
@@ -2577,6 +2844,118 @@ export class PokerTableScene {
       }
     }
 
+    // Update Boss Key gentleman punch-bind-drag animations
+    for (let i = this.bossAwayAnims.length - 1; i >= 0; i--) {
+      const ba = this.bossAwayAnims[i];
+      ba.elapsed += dt;
+      const t = ba.elapsed;
+      if (t < 0.65) {
+        const p = t / 0.65;
+        ba.gentleman.position.lerpVectors(ba.startPos, ba.targetPos, 1 - Math.pow(1 - p, 2));
+        ba.gentleman.position.y = Math.abs(Math.sin(t * 14)) * 0.06;
+        ba.gentleman.rotation.y = Math.atan2(
+          ba.victim.position.x - ba.gentleman.position.x,
+          ba.victim.position.z - ba.gentleman.position.z
+        );
+      } else if (t < 1.25) {
+        const p = (t - 0.65) / 0.6;
+        ba.gentRightArm.rotation.x = -Math.sin(p * Math.PI) * 1.65;
+        if (p > 0.35 && !ba.punched) {
+          ba.punched = true;
+          this.spawnPropParticles(
+            'slipper',
+            new THREE.Vector3(ba.victim.position.x, 1.35, ba.victim.position.z)
+          );
+        }
+        if (ba.punched) {
+          ba.victim.rotation.z = Math.sin(p * Math.PI * 3) * 0.25;
+          ba.victim.rotation.x = -Math.min(0.95, (p - 0.35) * 1.5);
+        }
+      } else if (t < 1.85) {
+        ba.gentRightArm.rotation.x = 0;
+        ba.ropeRing.visible = true;
+        ba.victim.rotation.x = -1.35;
+        ba.victim.position.y = 0.2;
+      } else if (t < 3.2) {
+        const p = (t - 1.85) / 1.35;
+        ba.gentleman.position.lerpVectors(ba.targetPos, ba.exitPos, p);
+        ba.gentleman.position.y = Math.abs(Math.sin(t * 14)) * 0.05;
+        ba.gentleman.rotation.y = Math.atan2(
+          ba.exitPos.x - ba.targetPos.x,
+          ba.exitPos.z - ba.targetPos.z
+        );
+        const dragPos = ba.gentleman.position
+          .clone()
+          .lerp(ba.targetPos, 0.18);
+        ba.victim.position.set(dragPos.x, 0.18, dragPos.z);
+        ba.victim.rotation.y = ba.gentleman.rotation.y;
+        ba.dustCooldown -= dt;
+        if (ba.dustCooldown <= 0) {
+          ba.dustCooldown = 0.22;
+          this.spawnPropParticles('coffee', new THREE.Vector3(ba.victim.position.x, 0.22, ba.victim.position.z));
+        }
+      } else {
+        this.disposeTempGroup(ba.group);
+        this.bossAwayAnims.splice(i, 1);
+      }
+    }
+
+    // Update Boss Key limb-aware return animations (crawl / squat / roll)
+    for (let i = this.bossReturnAnims.length - 1; i >= 0; i--) {
+      const br = this.bossReturnAnims[i];
+      br.elapsed += dt;
+      const dur = 2.4;
+      const p = Math.min(1, br.elapsed / dur);
+      const ease = 1 - Math.pow(1 - p, 2);
+      const heading = Math.atan2(br.endPos.x - br.startPos.x, br.endPos.z - br.startPos.z);
+
+      br.actor.position.lerpVectors(br.startPos, br.endPos, ease);
+      br.actor.rotation.set(0, heading, 0);
+
+      if (p < 0.88) {
+        if (br.style === 'crawl') {
+          br.actor.rotation.x = 1.15;
+          br.actor.position.y = -0.25 + Math.abs(Math.sin(br.elapsed * 14)) * 0.06;
+          br.leftArm.rotation.x = -1.1 + Math.sin(br.elapsed * 18) * 0.85;
+          br.rightArm.rotation.x = -1.1 - Math.sin(br.elapsed * 18) * 0.85;
+          br.leftLeg.rotation.x = -0.3 - Math.sin(br.elapsed * 18) * 0.65;
+          br.rightLeg.rotation.x = -0.3 + Math.sin(br.elapsed * 18) * 0.65;
+        } else if (br.style === 'squat') {
+          br.actor.rotation.x = 0.28;
+          br.actor.position.y = -0.18 + Math.abs(Math.sin(br.elapsed * 11)) * 0.24;
+          br.actor.rotation.z = Math.sin(br.elapsed * 11) * 0.14;
+          br.leftLeg.rotation.x = -0.75 + Math.sin(br.elapsed * 11) * 0.3;
+          br.rightLeg.rotation.x = -0.75 + Math.sin(br.elapsed * 11) * 0.3;
+        } else {
+          // Limbless roll like a tumbling log straight back to the seat!
+          br.actor.position.y = 0.26 + Math.abs(Math.sin(br.elapsed * 12)) * 0.08;
+          br.actor.rotation.z = Math.PI / 2;
+          br.actor.rotation.x = br.elapsed * 13;
+        }
+        br.dustCooldown -= dt;
+        if (br.dustCooldown <= 0) {
+          br.dustCooldown = 0.26;
+          this.spawnPropParticles('coffee', new THREE.Vector3(br.actor.position.x, 0.2, br.actor.position.z));
+        }
+      } else {
+        // Quick hop upright onto the chair
+        const hopP = (p - 0.88) / 0.12;
+        br.actor.position.y = Math.sin(hopP * Math.PI) * 0.35;
+        br.actor.rotation.set(0, br.facingAngle, 0);
+      }
+
+      if (p >= 1) {
+        this.returningSeatHideSet.delete(br.seatIndex);
+        const node = this.seatNodes[br.seatIndex];
+        const seat = this.currentView?.seats[br.seatIndex];
+        if (node && seat && !seat.isSelf && !seat.bossAway) {
+          node.stickman.root.visible = true;
+        }
+        this.disposeTempGroup(br.group);
+        this.bossReturnAnims.splice(i, 1);
+      }
+    }
+
     this.renderer.render(this.scene, this.camera);
   };
 
@@ -2609,6 +2988,11 @@ export class PokerTableScene {
     }
     this.flyingProps = [];
     this.disposeKidnapAnim();
+    for (const ba of this.bossAwayAnims) this.disposeTempGroup(ba.group);
+    this.bossAwayAnims = [];
+    for (const br of this.bossReturnAnims) this.disposeTempGroup(br.group);
+    this.bossReturnAnims = [];
+    this.returningSeatHideSet.clear();
     for (const pt of this.particles) {
       this.scene.remove(pt.mesh);
       pt.mesh.geometry.dispose();

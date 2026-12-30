@@ -1,5 +1,7 @@
 import type {
   AiCatchLevel,
+  BossAwayEvent,
+  BossReturnEvent,
   ClientRoomView,
   DealerNodEvent,
   ObjectionResultEvent,
@@ -43,6 +45,8 @@ export type ServerMessage =
   | { type: 'PROP_THROW'; event: PropThrowEvent }
   | { type: 'WAITER_DELIVERY'; event: WaiterDeliveryEvent }
   | { type: 'SACK_KIDNAP'; event: SackKidnapEvent }
+  | { type: 'BOSS_AWAY'; event: BossAwayEvent }
+  | { type: 'BOSS_RETURN'; event: BossReturnEvent }
   | { type: 'LEFT_ROOM' }
   | { type: 'ERROR'; error: string }
   | { type: 'PONG'; ts: number };
@@ -375,7 +379,7 @@ export class GameWsClient implements GameTransport {
           this.inRoom = false;
           this.pendingRoomJoin = null;
           clearSavedRoom();
-        } else if (msg.type === 'ERROR' && !this.inRoom && msg.error.includes('不存在')) {
+        } else if (msg.type === 'ERROR' && !this.inRoom && (msg.error.includes('不存在') || msg.error.includes('暂停开放'))) {
           this.pendingRoomJoin = null;
           clearSavedRoom();
         }

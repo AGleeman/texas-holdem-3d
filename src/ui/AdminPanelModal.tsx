@@ -11,6 +11,7 @@ interface AdminRoomItem {
   roomCode: string;
   roomName: string;
   persistent: boolean;
+  paused?: boolean;
   hostName: string;
   playerCount: number;
   humanCount: number;
@@ -73,6 +74,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
   const [createDurationMin, setCreateDurationMin] = useState('0');
   const [createBotCount, setCreateBotCount] = useState('0');
   const [createPersistent, setCreatePersistent] = useState(true);
+  const [createPaused, setCreatePaused] = useState(false);
   const [createAutoDeal, setCreateAutoDeal] = useState(true);
   const [createAllowCheat, setCreateAllowCheat] = useState(true);
   const [createAiCatch, setCreateAiCatch] = useState<AiCatchLevel>('medium');
@@ -189,7 +191,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
 
   const handlePatchRoom = async (
     code: string,
-    payload: { config?: Partial<RoomConfig>; action?: 'reset' | 'add_bot' | 'clear_bots' }
+    payload: { config?: Partial<RoomConfig>; action?: 'reset' | 'add_bot' | 'clear_bots' | 'pause' | 'resume' }
   ) => {
     setError(null);
     setNotice(null);
@@ -204,12 +206,37 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
         setError(data.error || '更新失败');
         return;
       }
-      setNotice(`已更新房间 ${code}`);
+      const msg =
+        payload.action === 'pause'
+          ? `已暂停开放房间 ${code}（配置已保存保留）`
+          : payload.action === 'resume'
+          ? `已恢复开放房间 ${code}`
+          : `已更新并保存房间 ${code}`;
+      setNotice(msg);
       setEditingCode(null);
       await fetchRooms();
       onRoomsChanged();
     } catch {
       setError('更新请求失败');
+    }
+  };
+
+  const handleSaveAllConfigs = async () => {
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await fetch('/api/admin/save', {
+        method: 'POST',
+        headers: authHeaders(),
+      });
+      const data = (await res.json()) as { ok: boolean; savedCount?: number; error?: string };
+      if (!res.ok || !data.ok) {
+        setError(data.error || '保存配置失败');
+        return;
+      }
+      setNotice(`已保存全部服务器房间配置（共 ${data.savedCount ?? 0} 个常驻／已暂停房间）`);
+    } catch {
+      setError('保存配置请求失败');
     }
   };
 
@@ -255,6 +282,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
             turnTimeoutSeconds: Math.max(0, Number(createTurnSec) || 0),
             durationMinutes: Math.max(0, Number(createDurationMin) || 0),
             persistent: createPersistent,
+            paused: createPaused,
             autoDeal: createAutoDeal,
             allowCheating: createAllowCheat,
             aiCatchLevel: createAiCatch,
@@ -349,7 +377,10 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
             <div className="admin-section">
               <div className="admin-room-head">
                 <h3>当前服务器房间（{rooms.length}）</h3>
-                <div style={{ display: 'flex', gap: 6 }}>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  <button type="button" className="btn btn-gold btn-xs" onClick={() => void handleSaveAllConfigs()}>
+                    保存全部配置
+                  </button>
                   <button type="button" className="btn btn-ghost btn-xs" onClick={() => void fetchRooms()}>
                     刷新
                   </button>
@@ -372,6 +403,9 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                             <strong>{r.roomName}</strong>
                             <code className="room-code-tag">{r.roomCode}</code>
                             {r.persistent && <span className="room-persistent-tag">常驻</span>}
+                            {(r.paused || r.config.paused) && (
+                              <span className="room-paused-tag">已暂停开放</span>
+                            )}
                           </div>
                           <span className="room-item-meta">
                             真人 {r.humanCount} / AI {r.botCount} · {r.street}
@@ -440,6 +474,23 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                           >
                             重置牌局
                           </button>
+                          {r.paused || r.config.paused ? (
+                            <button
+                              type="button"
+                              className="btn btn-primary btn-xs"
+                              onClick={() => void handlePatchRoom(r.roomCode, { action: 'resume' })}
+                            >
+                              恢复开放
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="btn btn-exchange btn-xs"
+                              onClick={() => void handlePatchRoom(r.roomCode, { action: 'pause' })}
+                            >
+                              暂停开放
+                            </button>
+                          )}
                           <button
                             type="button"
                             className="btn btn-danger btn-xs"
@@ -660,6 +711,10 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                 <label className="check-label">
                   <input type="checkbox" checked={createPersistent} onChange={(e) => setCreatePersistent(e.target.checked)} />
                   常驻不限时（无人不关闭）
+                </label>
+                <label className="check-label">
+                  <input type="checkbox" checked={createPaused} onChange={(e) => setCreatePaused(e.target.checked)} />
+                  仅保存配置（暂不开放）
                 </label>
                 <label className="check-label">
                   <input type="checkbox" checked={createAutoDeal} onChange={(e) => setCreateAutoDeal(e.target.checked)} />

@@ -20,6 +20,7 @@ export const DEFAULT_PERSISTENT_ROOMS = [
       persistent: true,
       aiCatchLevel: 'medium',
       maxCarryoverRatio: 0.5,
+      paused: false,
     },
     botCount: 0,
   },

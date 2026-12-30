@@ -8,6 +8,7 @@ import {
   createFullBodyParts,
   getBodyPartChipValue,
   getBodyPartRedeemCost,
+  getBossReturnStyle,
   getCheatTwitchProfile,
   getHoldPose,
   getIdleTwitchProfile,
@@ -41,6 +42,7 @@ import {
   resolveCheatBribe,
   resolveCheatSwap,
   serveFreeSpirit,
+  setBossAway,
   sitDown,
   specifyBribeDeal,
   standUp,
@@ -945,5 +947,44 @@ describe('pokerEngine lifecycle, dealing-only bribe, objection, and beheading', 
     expect(resolveCheatBribe(st, 'p1', b2.data!.session.sessionId, true).ok).toBe(true);
     expect(st.seats[0]!.unpunishedCheatCount).toBe(2);
     expect(st.street).toBe('PREFLOP');
+  });
+
+  it('supports Boss Key instant away, non-stalling continuation, and limb-aware return style (crawl/squat/roll)', () => {
+    const parts = createFullBodyParts();
+    expect(getBossReturnStyle(parts)).toBe('crawl');
+    parts.rightHand = false;
+    expect(getBossReturnStyle(parts)).toBe('crawl');
+    parts.leftHand = false;
+    expect(getBossReturnStyle(parts)).toBe('squat');
+    parts.rightFoot = false;
+    expect(getBossReturnStyle(parts)).toBe('squat');
+    parts.leftFoot = false;
+    expect(getBossReturnStyle(parts)).toBe('roll');
+
+    const st = createRoomState('BOSS', 'p1', 'Worker', { startingChips: 1000 });
+    joinRoom(st, 'p2', 'PeerA');
+    joinRoom(st, 'p3', 'PeerB');
+    sitDown(st, 'p1', 0);
+    sitDown(st, 'p2', 1);
+    sitDown(st, 'p3', 2);
+    expect(startGame(st, 'p1', () => 0.4, true).ok).toBe(true);
+
+    // Boss Key triggered mid-hand -> instant fold & bossAway event, other 2 players continue!
+    const awayRes = setBossAway(st, 'p1', true);
+    expect(awayRes.ok).toBe(true);
+    expect(awayRes.effects?.bossAway?.seatIndex).toBe(0);
+    expect(st.seats[0]!.bossAway).toBe(true);
+    expect(st.seats[0]!.folded).toBe(true);
+    expect(st.street).toBe('PREFLOP');
+    expect(st.currentTurnSeatIndex).not.toBe(0);
+
+    // Remove both hands -> return style should be 'squat'
+    st.seats[0]!.bodyParts.rightHand = false;
+    st.seats[0]!.bodyParts.leftHand = false;
+    const retRes = setBossAway(st, 'p1', false);
+    expect(retRes.ok).toBe(true);
+    expect(retRes.effects?.bossReturn?.returnStyle).toBe('squat');
+    expect(st.seats[0]!.bossAway).toBe(false);
+    expect(st.seats[0]!.seatIndex).toBe(0);
   });
 });

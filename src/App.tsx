@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AiCatchLevel,
+  BossKeyMode,
   Card,
   ClientRoomView,
   ObjectionResultEvent,
@@ -40,7 +41,20 @@ import { HistoryModal, type HistoryTab } from './ui/HistoryModal.js';
 import { ShopModal, type ShopStatsPayload } from './ui/ShopModal.js';
 import { TableInteractModal, type InteractModalTab } from './ui/TableInteractModal.js';
 import { DevilExitOverlay, type DevilExitData } from './ui/DevilExitOverlay.js';
+import { BossKeyOverlay } from './ui/BossKeyOverlay.js';
 import { Card2D } from './ui/Card2D.js';
+
+const BOSS_KEY_MODE_STORAGE = 'holdem_boss_key_mode';
+
+function loadSavedBossKeyMode(): BossKeyMode {
+  try {
+    const raw = localStorage.getItem(BOSS_KEY_MODE_STORAGE);
+    if (raw === 'report' || raw === 'copywriting' || raw === 'spc_case') return raw;
+  } catch {
+    // ignore storage errors
+  }
+  return 'report';
+}
 
 type PendingRoomEntry =
   | {
@@ -108,6 +122,8 @@ export function App() {
   const [showShopModal, setShowShopModal] = useState(false);
   const [showInteractModal, setShowInteractModal] = useState(false);
   const [interactInitialTab, setInteractInitialTab] = useState<InteractModalTab>('props');
+  const [bossKeyMode, setBossKeyMode] = useState<BossKeyMode>(() => loadSavedBossKeyMode());
+  const [bossKeyActive, setBossKeyActive] = useState(false);
   const [kidnapBanner, setKidnapBanner] = useState<string | null>(null);
   const kidnapTimersRef = useRef<number[]>([]);
   const [showRedeemModal, setShowRedeemModal] = useState(false);
@@ -238,6 +254,18 @@ export function App() {
           setKidnapBanner(null);
         }, 5450);
         kidnapTimersRef.current = [t1, t2, t3];
+      } else if (msg.type === 'BOSS_AWAY') {
+        sceneRef.current?.triggerBossAway(msg.event);
+        showToast(`🎩 #${msg.event.seatIndex + 1} ${msg.event.playerName} 老板来了！被绅士一拳放倒捆手拖走`);
+      } else if (msg.type === 'BOSS_RETURN') {
+        sceneRef.current?.triggerBossReturn(msg.event);
+        const verb =
+          msg.event.returnStyle === 'crawl'
+            ? '手脚并用爬'
+            : msg.event.returnStyle === 'squat'
+            ? '没手下蹲蹦'
+            : '没手没脚滚';
+        showToast(`🐾 #${msg.event.seatIndex + 1} ${msg.event.playerName} ${verb}回了原座位！`);
       } else if (msg.type === 'OBJECTION_EVENT') {
         if (msg.event.beheaded) {
           sceneRef.current?.triggerPopOff(msg.event.accuserSeat, 'head');
@@ -249,6 +277,7 @@ export function App() {
       } else if (msg.type === 'LEFT_ROOM') {
         autoSitAttemptKeyRef.current = null;
         pendingWalkInRef.current = false;
+        setBossKeyActive(false);
         setView(null);
         setIsLocal(false);
         setShowScoreboard(false);
@@ -369,9 +398,42 @@ export function App() {
     refreshPlayerStats(playerId);
   }, [view === null, connected, playerId, refreshPlayerStats]);
 
+  const handleChangeBossKeyMode = useCallback((mode: BossKeyMode) => {
+    setBossKeyMode(mode);
+    try {
+      localStorage.setItem(BOSS_KEY_MODE_STORAGE, mode);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const handleToggleBossKey = useCallback(
+    (forceNext?: boolean) => {
+      setBossKeyActive((prev) => {
+        const next = forceNext !== undefined ? forceNext : !prev;
+        if (next === prev) return prev;
+        if (hasViewRef.current && hasSelfSeatRef.current) {
+          activeClientRef.current?.send({ type: 'BOSS_KEY', away: next });
+        }
+        return next;
+      });
+    },
+    []
+  );
+
   useEffect(() => {
-    if (!view) return;
     const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'F2') {
+        e.preventDefault();
+        handleToggleBossKey();
+        return;
+      }
+      if (e.key === 'Escape' && bossKeyActive) {
+        e.preventDefault();
+        handleToggleBossKey(false);
+        return;
+      }
+      if (!view) return;
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       if (e.key === 'Tab') {
         e.preventDefault();
@@ -380,7 +442,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [view]);
+  }, [view, bossKeyActive, handleToggleBossKey]);
 
   useEffect(() => {
     if (!view || !sceneContainerRef.current) {
@@ -801,7 +863,9 @@ export function App() {
                           {s.streetBet > 0 && ` · 注 ${s.streetBet}`}
                         </div>
                         <div className="fallback-seat-meta">
-                          {s.lastActionLabel || (s.dead ? '阵亡' : s.ready ? '已准备' : '等待')}
+                          {s.bossAway
+                            ? '👔 老板暂离'
+                            : s.lastActionLabel || (s.dead ? '阵亡' : s.ready ? '已准备' : '等待')}
                           {missing > 0 && ` · 缺 ${missing}`}
                           {!s.isBot && !s.connected && ' · 离线'}
                           {s.tableDrink && ` · 🍸${s.tableDrink.name}`}
@@ -915,6 +979,9 @@ export function App() {
             view={view}
             isLocal={isLocal}
             yawDeg={yawDeg}
+            bossKeyMode={bossKeyMode}
+            onTriggerBossKey={() => handleToggleBossKey(true)}
+            onChangeBossKeyMode={handleChangeBossKeyMode}
             onCopyInvite={handleCopyInvite}
             onResetYaw={() => sceneRef.current?.resetCameraYaw()}
             onOpenScoreboard={() => setShowScoreboard(true)}
@@ -1238,6 +1305,14 @@ export function App() {
         <DevilExitOverlay
           data={devilExitData}
           onFinish={() => setDevilExitData(null)}
+        />
+      )}
+
+      {bossKeyActive && (
+        <BossKeyOverlay
+          mode={bossKeyMode}
+          onChangeMode={handleChangeBossKeyMode}
+          onExit={() => handleToggleBossKey(false)}
         />
       )}
 
